@@ -104,6 +104,80 @@ async function apiRequest({ url, accessToken, body, operation, auth, timeoutMs, 
   return send(fresh)
 }
 
+// Shared by the workers in one push. Start with single requests so older web
+// deployments and the first upload in a run use their usual protocol.
+export function createUploadBatch(apiBaseUrl, accessToken) {
+  const maxBatchSize = 5
+  let supported = false
+
+  function queue(path, operation, finalize = false) {
+    let pending = []
+    let timer
+    async function flush() {
+      clearTimeout(timer)
+      timer = undefined
+      const entries = pending
+      pending = []
+      try {
+        const response = await apiRequest({
+          url: new URL(path, apiBaseUrl),
+          accessToken,
+          body: entries.length === 1
+            ? entries[0].payload
+            : JSON.stringify({ items: entries.map(({ payload }) => JSON.parse(payload)) }),
+          operation,
+          auth: entries[0].auth,
+        })
+        if (response.headers.get('X-ShieldFive-Upload-Batch') === '5') supported = true
+        if (entries.length === 1) {
+          entries[0].resolve(response)
+          return
+        }
+        const body = await readJson(response, operation)
+        if (!response.ok) {
+          if (!finalize && response.status === 400) supported = false
+          const retryAfter = response.headers.get('Retry-After')
+          for (const entry of entries) entry.resolve(Response.json(body, {
+            status: response.status,
+            headers: retryAfter ? { 'Retry-After': retryAfter } : undefined,
+          }))
+          return
+        }
+        const results = body?.results
+        if (!Array.isArray(results) || results.length !== entries.length ||
+            results.some((item) => !Number.isInteger(item?.status) || item.status < 200 || item.status > 599 || [204, 205, 304].includes(item.status))) {
+          throw Object.assign(new Error(`${operation}: invalid batch response`), { status: 502 })
+        }
+        for (const [index, result] of results.entries()) {
+          entries[index].resolve(Response.json(finalize ? result : result.body, {
+            status: result.status,
+            headers: typeof result.retryAfterSeconds === 'number'
+              ? { 'Retry-After': String(result.retryAfterSeconds) }
+              : undefined,
+          }))
+        }
+      } catch (error) {
+        // Each worker annotates its own retry/finalization errors.
+        for (const entry of entries) entry.reject(Object.assign(new Error(error.message, { cause: error }), error))
+      }
+    }
+
+    return (payload, auth) => new Promise((resolve, reject) => {
+      pending.push({ payload, auth, resolve, reject })
+      if (!supported || pending.length === maxBatchSize) void flush()
+      else timer ??= setTimeout(() => {
+        timer = undefined
+        void flush()
+      }, 15)
+    })
+  }
+
+  return {
+    createSession: queue(CREATE_SESSION_PATH, 'Create upload session'),
+    complete: queue(COMPLETE_PATH, 'Complete upload', true),
+  }
+}
+
 async function withUploadRetry(send, onRetry, attempts = MAX_PART_ATTEMPTS, stopRetrying) {
   let refreshedAuth = false
   let lastStorageError
@@ -185,6 +259,7 @@ export function newRowBoundId(now = Date.now()) {
 }
 
 export async function createUploadSession({
+  uploadBatch,
   apiBaseUrl,
   accessToken,
   rootKey,
@@ -246,7 +321,7 @@ export async function createUploadSession({
   const auth = { refreshed: false }
   const body = await withUploadRetry(async () => {
     const operation = 'Create upload session'
-    const res = await apiRequest({
+    const res = uploadBatch ? await uploadBatch.createSession(payload, auth) : await apiRequest({
       url: new URL(CREATE_SESSION_PATH, apiBaseUrl), accessToken, body: payload, operation, auth,
     })
     const json = await readJson(res, operation)
@@ -470,6 +545,7 @@ async function putDirectPresigned({ context, session, ciphertext, onRetry, befor
 }
 
 async function finalizeUpload({
+  uploadBatch,
   apiBaseUrl,
   accessToken,
   fileId,
@@ -488,10 +564,11 @@ async function finalizeUpload({
     return await withUploadRetry(async () => {
       // Reuse the manifest and row if storage completed before the reply was lost.
       try {
-        const res = await apiRequest({
+        const payload = JSON.stringify({ fileId, b2FileId, partSha1Array, partETags, proof, ciphertextHash, nameEncryptedV6 })
+        const res = uploadBatch ? await uploadBatch.complete(payload, auth) : await apiRequest({
           url: new URL(COMPLETE_PATH, apiBaseUrl),
           accessToken,
-          body: JSON.stringify({ fileId, b2FileId, partSha1Array, partETags, proof, ciphertextHash, nameEncryptedV6 }),
+          body: payload,
           operation,
           auth,
         })
@@ -514,7 +591,7 @@ async function finalizeUpload({
 // Single-chunk file: one part (header || frame_0), SHA-1 + proof, PUT it at
 // the presigned URL, finalize. No b2FileId is sent -- the server HEADs the
 // stored object and derives the storage id itself.
-async function uploadDirect({ apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage, directUpload, empty = false }) {
+async function uploadDirect({ uploadBatch, apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage, directUpload, empty = false }) {
   if (session.nativeDirect === false && directUpload.requireNative) {
     throw new Error('Native direct upload is unavailable for this storage session.')
   }
@@ -562,6 +639,7 @@ async function uploadDirect({ apiBaseUrl, accessToken, session, parts, nameEncry
   // would be persisted verbatim into files.b2_file_id with no format check --
   // a bogus delete handle, permanently, which is worse than failing.
   return timeUpload('finalize', () => finalizeUpload({
+    uploadBatch,
     apiBaseUrl,
     accessToken,
     fileId: session.fileId,
@@ -585,7 +663,7 @@ function resolveUploadConcurrency() {
   return DEFAULT_UPLOAD_CONCURRENCY
 }
 
-async function uploadMultipart({ apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage }) {
+async function uploadMultipart({ uploadBatch, apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage }) {
   if (!session.b2FileId) {
     throw new Error('Multipart upload session is missing its storage ID.')
   }
@@ -692,6 +770,7 @@ async function uploadMultipart({ apiBaseUrl, accessToken, session, parts, nameEn
   const ciphertextHash = await getCiphertextHashFromParts(partSha1Array)
 
   return finalizeUpload({
+    uploadBatch,
     apiBaseUrl,
     accessToken,
     fileId: session.fileId,
@@ -769,7 +848,7 @@ async function serverAcceptsEmptyFiles({ apiBaseUrl, accessToken }) {
 // chunks to record what was actually uploaded; hashing the file separately,
 // before or after, cannot see a change made and undone while it was being read.
 // Bulk push supplies the row ID from its checkpoint. Other callers get a fresh UUIDv7.
-export async function uploadFile({ apiBaseUrl, accessToken, rootKey, name, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload = {}, rowId = newRowBoundId(), folderId = null, folderKey = null, thumbnail }) {
+export async function uploadFile({ uploadBatch, apiBaseUrl, accessToken, rootKey, name, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload = {}, rowId = newRowBoundId(), folderId = null, folderKey = null, thumbnail }) {
   // Derived before anything is sent, so a vault whose identity cannot be
   // derived fails before a session (and a pending row) exists.
   const recipientPublicKey = await vaultMlKemPublicKey(rootKey)
@@ -782,6 +861,7 @@ export async function uploadFile({ apiBaseUrl, accessToken, rootKey, name, path,
     thumbnail = process.env.SF_NO_THUMBNAILS === '1' ? null : await makeThumbnail({ path, name, size })
   }
   const { session, csk, nameEncryptedV6 } = await timeUpload('session_create', () => createUploadSession({
+    uploadBatch,
     apiBaseUrl,
     accessToken,
     rootKey,
@@ -805,7 +885,7 @@ export async function uploadFile({ apiBaseUrl, accessToken, rootKey, name, path,
         'The upload session returned an unexpected file ID. This ShieldFive server may be too old for this client.',
       )
     }
-    await sendUpload({ apiBaseUrl, accessToken, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload, session, envelopeKey, recipientPublicKey, nameEncryptedV6 })
+    await sendUpload({ uploadBatch, apiBaseUrl, accessToken, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload, session, envelopeKey, recipientPublicKey, nameEncryptedV6 })
   } catch (err) {
     if (err && typeof err === 'object') err.uploadRetriesExhausted = true
     if (err.storageFailure) onRetry?.(`${err.message}; cleaning up the upload session`)
@@ -820,7 +900,7 @@ export async function uploadFile({ apiBaseUrl, accessToken, rootKey, name, path,
   return { fileId: session.fileId }
 }
 
-async function sendUpload({ apiBaseUrl, accessToken, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload, session, envelopeKey, recipientPublicKey, nameEncryptedV6 }) {
+async function sendUpload({ uploadBatch, apiBaseUrl, accessToken, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload, session, envelopeKey, recipientPublicKey, nameEncryptedV6 }) {
   if (!session.proofKey) throw new Error('Upload session is missing its proof key.')
 
   // The server's v1 chunk size (5 MiB): each encrypted chunk is one storage part.
@@ -845,12 +925,12 @@ async function sendUpload({ apiBaseUrl, accessToken, path, size, onPlaintextChun
     if (!session.uploadUrl) {
       throw new Error('Direct upload session is missing an upload URL.')
     }
-    await uploadDirect({ apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage, directUpload, empty: size === 0 })
+    await uploadDirect({ uploadBatch, apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage, directUpload, empty: size === 0 })
   } else if (session.uploadKind === 'large' || session.uploadKind === 's3-multipart') {
     if (session.uploadKind === 'large' && (!session.uploadUrl || !session.authToken)) {
       throw new Error('Multipart upload session is missing credentials.')
     }
-    await uploadMultipart({ apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage })
+    await uploadMultipart({ uploadBatch, apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage })
   } else {
     throw new Error('The server selected an unsupported upload transport.')
   }

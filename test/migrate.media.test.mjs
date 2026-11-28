@@ -202,7 +202,7 @@ test('Media push reports totals and resolves a pending finalize on resume', asyn
   assert.equal(s.failed.length, 1)
   assert.equal(s.notStarted, 2)
   assert.equal(s.interrupted, true)
-  assert.ok(reports.some((message) => message.includes('0/3 files uploaded')))
+  assert.ok(reports.some((message) => message.includes('0/3 done (0 uploaded this run, 0 already in the vault, 1 failed)')))
 
   const fetch = globalThis.fetch
   globalThis.fetch = (url, init) => {
@@ -210,9 +210,29 @@ test('Media push reports totals and resolves a pending finalize on resume', asyn
     assert.deepEqual(JSON.parse(init.body).fileIds, [pendingId])
     return Promise.resolve(Response.json({ verified: [pendingId] }))
   }
-  const resumed = await push(src, { uploadFn: uploader([]), progress: (message) => reports.push(message) })
+  let onTick
+  let onTimeout
+  const firstTick = new Promise((resolve, reject) => { onTick = resolve; onTimeout = reject })
+  const resumed = await push(src, {
+    progressEveryMs: 1,
+    uploadFn: async () => {
+      // Keep the event loop alive while the unref'ed progress timer ticks.
+      const keepAlive = setTimeout(() => onTimeout(new Error('No progress tick')), 1000)
+      try {
+        await firstTick
+      } finally {
+        clearTimeout(keepAlive)
+      }
+      return { fileId: 'resumed' }
+    },
+    progress: (message) => {
+      reports.push(message)
+      if (message.startsWith('progress:') && message.endsWith('/s read')) onTick()
+    },
+  })
+  assert.match(reports.find((message) => message.startsWith('progress:') && message.endsWith('/s read')), /^progress: 1\/3 done \(0 uploaded this run, 1 already in the vault, 0 failed\), .+, .+\/s read$/)
   assert.equal(resumed.alreadyThere, 1)
   assert.equal(resumed.uploaded, 2)
   assert.equal(resumed.foldersCreated, 0)
-  assert.ok(reports.some((message) => message.includes('2/3 files uploaded (1 already in the vault')))
+  assert.ok(reports.some((message) => message.includes('3/3 done (2 uploaded this run, 1 already in the vault, 0 failed)')))
 })

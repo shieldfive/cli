@@ -21,7 +21,7 @@ import { test } from 'node:test'
 
 import { decryptName, parseNameEnvelope } from '@shieldfive/crypto/vault'
 
-import { retryDelayMs, uploadFile } from '../src/upload.mjs'
+import { createUploadBatch, retryDelayMs, uploadFile } from '../src/upload.mjs'
 import { getCiphertextHashFromParts } from '../src/uploadCrypto.mjs'
 import { concat, independentV3Proof, referenceDecrypt, uuidBytes } from './v1Reference.mjs'
 
@@ -52,6 +52,42 @@ async function withTempFile(content, fn) {
     await rm(dir, { recursive: true, force: true })
   }
 }
+
+test('upload workers negotiate batching and receive their own session and finalize results', async (t) => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const payload = JSON.parse(init.body)
+    const path = new URL(url).pathname
+    calls.push({ path, payload })
+    if (!payload.items) {
+      return Response.json({ fileId: payload.clientUploadId }, {
+        headers: { 'X-ShieldFive-Upload-Batch': '5' },
+      })
+    }
+    if (path.endsWith('/create-upload-session')) {
+      return Response.json({ results: payload.items.map(({ clientUploadId }) => ({
+        status: 200, body: { fileId: clientUploadId },
+      })) })
+    }
+    return Response.json({ results: payload.items.map(({ fileId }, index) =>
+      index === 0 ? { status: 200, fileId } : { status: 503, fileId, retryAfterSeconds: 2 },
+    ) })
+  })
+
+  const batch = createUploadBatch(API, 'token')
+  const create = (clientUploadId) => batch.createSession(JSON.stringify({ clientUploadId }), {})
+  await create('first')
+  const sessions = await Promise.all([create('one'), create('two')])
+  assert.deepEqual(await Promise.all(sessions.map((response) => response.json())), [
+    { fileId: 'one' },
+    { fileId: 'two' },
+  ])
+  const complete = (fileId) => batch.complete(JSON.stringify({ fileId }), {})
+  const finalizations = await Promise.all([complete('one'), complete('two')])
+  assert.deepEqual(finalizations.map(({ status }) => status), [200, 503])
+  assert.equal(finalizations[1].headers.get('Retry-After'), '2')
+  assert.deepEqual(calls.map(({ payload }) => payload.items?.length ?? 1), [1, 2, 2])
+})
 
 test('multipart push: parts, nonce sequencing, first-chunk proof, ciphertextHash, refresh', async () => {
   // Serial: this test asserts exact arrival order + a single URL refresh, which
