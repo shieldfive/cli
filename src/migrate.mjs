@@ -181,7 +181,7 @@ export async function saveState(statePath, state) {
   await rename(tmp, statePath)
 }
 
-async function apiJson(apiBaseUrl, accessToken, path, { method = 'GET', body } = {}) {
+async function apiJson(apiBaseUrl, accessToken, path, { method = 'GET', body, htmlAsMissing = false } = {}) {
   const operation = `${method} ${path.split('?')[0]}`
   const res = await networkRequest(new URL(path, apiBaseUrl), {
     method,
@@ -191,6 +191,11 @@ async function apiJson(apiBaseUrl, accessToken, path, { method = 'GET', body } =
     },
     body: body ? JSON.stringify(body) : undefined,
   }, operation)
+  // Older web builds can serve their navigational fallback for an unknown API.
+  if (htmlAsMissing && res.ok && /^text\/html\b/i.test(res.headers.get('content-type') ?? '')) {
+    void res.body?.cancel().catch(() => {})
+    throw responseError(operation, res, undefined, { status: 404 })
+  }
   const json = await readJson(res, operation)
   if (!res.ok) throw responseError(operation, res, json)
   return json
@@ -354,7 +359,7 @@ async function checkInventory({ apiBaseUrl, accessToken, folderIds, createdThisR
     batches.push(batch)
   }
   const request = (folderIds, summary, after) => withRetry(() => apiJson(
-    apiBaseUrl, accessToken, INVENTORY_PATH, { method: 'POST', body: { folderIds, summary, after } },
+    apiBaseUrl, accessToken, INVENTORY_PATH, { method: 'POST', body: { folderIds, summary, after }, htmlAsMissing: summary },
   ))
   const summaries = async () => {
     const result = []

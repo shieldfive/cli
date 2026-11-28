@@ -123,7 +123,11 @@ test('push recreates the tree with folder keys the root key unwraps, and NFC nam
   assert.equal(uploads.find((u) => u.name === 'a.txt').folderId, top.id)
 })
 
-test('a rerun skips finished files and folders and uploads only what is new', async () => {
+test('a rerun skips finished files and uploads only new files on a server with an HTML fallback', async () => {
+  const fetch = globalThis.fetch
+  globalThis.fetch = (url, init) => new URL(url).pathname === '/api/files/push-inventory'
+    ? new Response('<!doctype html><title>ShieldFive</title>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+    : fetch(url, init)
   const src = await makeTree()
   const statePath = join(dir, 'state.json')
   const first = []
