@@ -610,6 +610,8 @@ async function pushFolder(folder, flags) {
       media: flags.media === true,
       thumbnails: flags['no-thumbnails'] !== true && process.env.SF_NO_THUMBNAILS !== '1',
       signal: controller.signal,
+      log: (message) => stdout(`${message}\n`),
+      status: (message) => stderr(`${message}\n`),
     })
   } finally {
     process.off('SIGINT', onSigint)
@@ -784,7 +786,7 @@ async function syncViaAgent(folder, { watch, intervalMs }, agent) {
       try {
         summary = await request('sync', { folder, progress: true, nativeDirect }, {
           timeoutMs: 0,
-          onProgress: (message) => process.stderr.write(`${message}\n`),
+          onProgress: (message) => stderr(`${message}\n`),
         })
       } catch (err) {
         if (err instanceof AgentUnavailableError || err.code === 'locked') {
@@ -793,7 +795,7 @@ async function syncViaAgent(folder, { watch, intervalMs }, agent) {
         throw err
       }
       nativeDirect ||= summary.nativeDirect === true
-      for (const e of summary.errors) process.stdout.write(`failed ${e.path}: ${e.message}\n`)
+      for (const e of summary.errors) stdout(`failed ${e.path}: ${e.message}\n`)
       process.stderr.write(
         `pass: ${summary.uploaded} synced, ${summary.skipped} unchanged` +
           (summary.changed ? `, ${summary.changed} changed while uploading (uploaded again on the next pass)` : '') +
@@ -836,6 +838,8 @@ async function cmdSync(folder, { watch, intervalMs }, flags) {
     intervalMs,
     authAndUnlock,
     uploadFn: uploadFile,
+    log: (message) => stdout(`${message}\n`),
+    status: (message) => stderr(`${message}\n`),
   })
 }
 
@@ -912,7 +916,7 @@ async function main() {
     if (!folder) throw new Error('inspect needs a <folder>')
     const { inspectMigrationSource } = await import('./migrationInventory.mjs')
     const result = await inspectMigrationSource(folder)
-    stdout(JSON.stringify(result) + '\n')
+    process.stdout.write(JSON.stringify(result) + '\n')
     if (result.skipped) process.exitCode = 2
   } else if (cmd === 'push') {
     if (!folder) throw new Error('push needs a <folder>')
