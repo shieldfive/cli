@@ -65,7 +65,7 @@ test('a failed upload cancels its pending session', async () => {
       () =>
         assert.rejects(
           uploadFile({ apiBaseUrl: API, accessToken: 'tok', rootKey: rootKey(), name: 'a.bin', path, size: 5, rowId: FILE_ID }),
-          { message: 'Direct upload failed (HTTP 400) at s3.test' },
+          { message: 'Direct upload failed (HTTP 400) at storage [s3.test]' },
         ),
     )
   })

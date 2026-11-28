@@ -15,6 +15,7 @@ import { webcrypto } from 'node:crypto'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
+import { storageOutput } from './storageOutput.mjs'
 import { assertAgentPlatform } from './agent/paths.mjs'
 import { promptHidden, promptLine } from './prompt.mjs'
 import { deriveVaultIdentity, encryptFileForVault } from './sfCrypto.mjs'
@@ -27,6 +28,7 @@ function usage() {
       '  login [--idle=<hours>]      sign in once and start an agent (default: locks after 8 h without use)',
       '  status                      show whether an agent is running',
       '  doctor                      test API, clock, and storage connectivity',
+      '  --verbose / --debug         show storage hostnames for push, sync and doctor',
       '  logout [--everywhere]       revoke the session and stop the agent',
       '                              --everywhere also signs out your browser and phone',
       '  push <folder>               encrypt and upload every file in <folder>',
@@ -208,9 +210,9 @@ async function runningAgentWithWarning() {
   return agent
 }
 
-async function chooseAuth() {
+async function chooseAuth({ push = false } = {}) {
   const agent = await runningAgentWithWarning()
-  if (agent && !agent.nativeDirectFallback) {
+  if (agent && (!agent.nativeDirectFallback || (push && !agent.pushInventory))) {
     throw new Error('Your agent is from an earlier CLI version. Run sf logout, then sf login to start the upgraded agent.')
   }
   return { agent }
@@ -411,10 +413,10 @@ function printPushSummary(summary) {
   const changed = summary.changedCount ?? summary.changed.length
   const skippedEmpty = summary.skippedEmptyCount ?? summary.skippedEmpty.length
   if (summary.failedCount !== undefined && failed) {
-    process.stderr.write(`example upload failure: ${summary.failed[0]?.message}\n`)
+    stderr(`example upload failure: ${summary.failed[0]?.message}\n`)
   }
   const fmt = (n) => `${(n / 1e9).toFixed(2)} GB`
-  process.stderr.write(
+  stderr(
     `push summary: ${summary.uploaded}${summary.total == null ? '' : `/${summary.total}`} files uploaded (${fmt(summary.bytesUploaded)}), ` +
       `${summary.alreadyThere} already there, ${summary.foldersCreated} folders created` +
       (failed ? `, ${failed} failed` : '') +
@@ -423,17 +425,17 @@ function printPushSummary(summary) {
       '\n',
   )
   if (summary.stoppedBy) {
-    process.stderr.write(`stopped: ${summary.stoppedBy.message}\nRun the same command again to resume.\n`)
+    stderr(`stopped: ${summary.stoppedBy.message}\nRun the same command again to resume.\n`)
     process.exitCode = 1
     return
   }
   if (summary.interrupted) {
-    process.stderr.write(`interrupted with ${summary.notStarted} files not started; run the same command again to resume\n`)
+    stderr(`interrupted with ${summary.notStarted} files not started; run the same command again to resume\n`)
     process.exitCode = 130
     return
   }
   if (failed || changed || skippedEmpty) {
-    process.stderr.write('some files are not in the vault; run the same command again to retry them\n')
+    stderr('some files are not in the vault; run the same command again to retry them\n')
     process.exitCode = 2
   }
 }
@@ -441,17 +443,19 @@ function printPushSummary(summary) {
 
 async function cmdDoctor(flags) {
   const { runDoctor } = await import('./doctor.mjs')
+  const verbose = showStorageDetails
   let report
   let rootKey
   try {
     const agent = await runningAgentWithWarning()
-    if (agent?.nativeDirectFallback) {
+    if (agent?.pushInventory) {
       const { request } = await import('./agent/client.mjs')
-      report = await request('doctor', {}, { timeoutMs: 9 * 60_000 })
+      report = await request('doctor', { verbose }, { timeoutMs: 9 * 60_000 })
     } else {
       const { createSessionTokens } = await import('./sync.mjs')
       report = await runDoctor({
         apiBaseUrl: backendConfig().apiBaseUrl,
+        verbose,
         getSession: !agent && envCredentialsSet() ? async () => {
           const session = await authAndUnlock(readLiveConfig(flags), { quiet: true })
           rootKey = session.rootKey
@@ -468,7 +472,7 @@ async function cmdDoctor(flags) {
   } finally {
     rootKey?.fill(0)
   }
-  process.stdout.write(report.join('\n') + '\n')
+  stdout(report.join('\n') + '\n')
   if (report.some((line) => line.startsWith('FAIL '))) process.exitCode = 1
 }
 
@@ -477,21 +481,21 @@ async function cmdPush(folder, flags) {
     await pushFolder(folder, flags)
   } catch (err) {
     const interrupted = err.code === 'interrupted'
-    process.stderr.write(`push summary: ${interrupted ? 'interrupted' : 'stopped'} (${err.message})\n`)
-    if (!interrupted) process.stderr.write('Run the same command again to resume.\n')
+    stderr(`push summary: ${interrupted ? 'interrupted' : 'stopped'} (${err.message})\n`)
+    if (!interrupted) stderr('Run the same command again to resume.\n')
     process.exitCode = interrupted ? 130 : 1
   }
 }
 
 async function pushFolder(folder, flags) {
-  const { agent } = await chooseAuth()
+  const { agent } = await chooseAuth({ push: true })
   if (agent) {
     const { readdir: readDir } = await import('node:fs/promises')
     const entries = await readDir(resolve(folder), { withFileTypes: true })
     const tree = flags.media === true || entries.some((e) => e.isDirectory() && !e.name.startsWith('.'))
     if (tree) {
       const { request } = await import('./agent/client.mjs')
-      process.stderr.write(
+      stderr(
         `pushing ${flags.media === true ? 'into Media' : 'the folder tree'} through the agent\n`,
       )
       const controller = new AbortController()
@@ -511,18 +515,18 @@ async function pushFolder(folder, flags) {
           {
             timeoutMs: 0,
             signal: controller.signal,
-            onProgress: (message) => process.stderr.write(`${message}\n`),
+            onProgress: (message) => stderr(`${message}\n`),
           },
         )
       } finally {
         process.off('SIGINT', interrupt)
       }
-      for (const n of summary.notes ?? []) process.stderr.write(`${n}\n`)
+      for (const n of summary.notes ?? []) stderr(`${n}\n`)
       printPushSummary(summary)
       return
     }
     const { request } = await import('./agent/client.mjs')
-    process.stderr.write(`pushing to account ${agent.account} through the agent\n`)
+    stderr(`pushing to account ${agent.account} through the agent\n`)
     const { storageFailureLimit } = await import('./upload.mjs')
     const storageFailures = storageFailureLimit()
     const files = []
@@ -531,17 +535,17 @@ async function pushFolder(folder, flags) {
     let uploaded = 0
     let stoppedBy
     let nativeDirect = false
-    process.stderr.write(`Starting uploads: 0/${files.length} files uploaded.\n`)
+    stderr(`Starting uploads: 0/${files.length} files uploaded.\n`)
     for (const { name, path } of files) {
       let result
       try {
         result = await request('upload', { path, progress: true, nativeDirect }, {
           timeoutMs: 0,
-          onProgress: (message) => process.stderr.write(`${name}: ${message}\n`),
+          onProgress: (message) => stderr(`${name}: ${message}\n`),
         })
       } catch (err) {
         if (['session_revoked', 'locked', 'agent_unavailable'].includes(err.code)) throw err
-        process.stderr.write(`${err.code === 'empty_file_unsupported' ? 'skipped' : 'failed'} ${name}: ${err.message}\n`)
+        stderr(`${err.code === 'empty_file_unsupported' ? 'skipped' : 'failed'} ${name}: ${err.message}\n`)
         differs++
         stoppedBy = storageFailures.record(err)
         if (stoppedBy) break
@@ -551,10 +555,10 @@ async function pushFolder(folder, flags) {
       nativeDirect ||= result.nativeDirect === true
       if (result.matchesFileNow) {
         uploaded++
-        process.stdout.write(`[${uploaded}/${files.length}] pushed ${name}\n`)
+        stdout(`[${uploaded}/${files.length}] pushed ${name}\n`)
       } else {
         differs++
-        process.stdout.write(
+        stdout(
           `pushed ${name}, but it changed while uploading: the vault holds the ` +
             'version that was read, not the file as it is now\n',
         )
@@ -562,7 +566,7 @@ async function pushFolder(folder, flags) {
     }
     // Non-zero so a script does not treat a file whose current contents are not
     // in the vault as pushed.
-    process.stderr.write(`push summary: ${uploaded}/${files.length} files uploaded, ${differs} changed or skipped\n`)
+    stderr(`push summary: ${uploaded}/${files.length} files uploaded, ${differs} changed or skipped\n`)
     if (stoppedBy) throw stoppedBy
     if (differs) process.exitCode = 2
     return
@@ -584,11 +588,11 @@ async function pushFolder(folder, flags) {
   const controller = new AbortController()
   const onSigint = () => {
     if (controller.signal.aborted) {
-      process.stderr.write('\nquitting now; run the same command again to resume\n')
+      stderr('\nquitting now; run the same command again to resume\n')
       process.exit(130)
     }
     controller.abort()
-    process.stderr.write(
+    stderr(
       '\nstopping: finishing the uploads in progress (Ctrl-C again to quit now). ' +
         'Run the same command again to resume.\n',
     )
@@ -606,6 +610,8 @@ async function pushFolder(folder, flags) {
       media: flags.media === true,
       thumbnails: flags['no-thumbnails'] !== true && process.env.SF_NO_THUMBNAILS !== '1',
       signal: controller.signal,
+      log: (message) => stdout(`${message}\n`),
+      status: (message) => stderr(`${message}\n`),
     })
   } finally {
     process.off('SIGINT', onSigint)
@@ -616,7 +622,7 @@ async function pushFolder(folder, flags) {
 // Add encrypted previews to photos/videos already in the vault, from the local
 // originals. Uploads previews only; never the files, never downloads.
 function printThumbnailSummary(s, flags) {
-  process.stderr.write(
+  stderr(
     `vault: ${s.vaultFiles} files, ${s.media} photos/videos, ${s.haveThumbnail} already with a preview\n` +
       `local originals: ${s.matched} matched, ${s.noLocal} not found here, ${s.sizeDiffers} different size` +
       (s.unreadableName ? `, ${s.unreadableName} names could not be read` : '') + '\n' +
@@ -780,7 +786,7 @@ async function syncViaAgent(folder, { watch, intervalMs }, agent) {
       try {
         summary = await request('sync', { folder, progress: true, nativeDirect }, {
           timeoutMs: 0,
-          onProgress: (message) => process.stderr.write(`${message}\n`),
+          onProgress: (message) => stderr(`${message}\n`),
         })
       } catch (err) {
         if (err instanceof AgentUnavailableError || err.code === 'locked') {
@@ -789,7 +795,7 @@ async function syncViaAgent(folder, { watch, intervalMs }, agent) {
         throw err
       }
       nativeDirect ||= summary.nativeDirect === true
-      for (const e of summary.errors) process.stdout.write(`failed ${e.path}: ${e.message}\n`)
+      for (const e of summary.errors) stdout(`failed ${e.path}: ${e.message}\n`)
       process.stderr.write(
         `pass: ${summary.uploaded} synced, ${summary.skipped} unchanged` +
           (summary.changed ? `, ${summary.changed} changed while uploading (uploaded again on the next pass)` : '') +
@@ -832,6 +838,8 @@ async function cmdSync(folder, { watch, intervalMs }, flags) {
     intervalMs,
     authAndUnlock,
     uploadFn: uploadFile,
+    log: (message) => stdout(`${message}\n`),
+    status: (message) => stderr(`${message}\n`),
   })
 }
 
@@ -876,6 +884,9 @@ function parseArgs(argv) {
 
 const argv = process.argv.slice(2)
 const cmd = argv[0]
+const showStorageDetails = argv.slice(1).some((arg) => arg === '--verbose' || arg === '--debug')
+const stdout = (message) => process.stdout.write(storageOutput(message, showStorageDetails))
+const stderr = (message) => process.stderr.write(storageOutput(message, showStorageDetails))
 
 async function main() {
   const { positionals, flags } = parseArgs(argv.slice(1))
@@ -937,6 +948,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  process.stderr.write(`error: ${err.message}\n`)
+  stderr(`error: ${err.message}\n`)
   process.exit(1)
 })

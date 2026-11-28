@@ -114,25 +114,26 @@ export async function scanTree(source, { includeDotfiles = false } = {}) {
   const skipped = { symlinks: [], dotfiles: [], other: [], system: [] }
   async function walk(dir, rel) {
     const names = (await readdir(dir)).sort()
-    for (const name of names) {
-      const path = join(dir, name)
-      const relPath = rel ? `${rel}/${name}` : name
-      if (name.startsWith('.') && !includeDotfiles) {
-        skipped.dotfiles.push(relPath)
-        continue
+    for (let i = 0; i < names.length; i += 32) {
+      const entries = await Promise.all(names.slice(i, i + 32).map(async (name) => {
+        const path = join(dir, name)
+        const relPath = rel ? `${rel}/${name}` : name
+        const info = name.startsWith('.') && !includeDotfiles ? null : await lstat(path)
+        return { name, path, relPath, info }
+      }))
+      for (const { name, path, relPath, info } of entries) {
+        if (!info) skipped.dotfiles.push(relPath)
+        else if (info.isSymbolicLink()) skipped.symlinks.push(relPath)
+        else if (info.isDirectory()) {
+          if (isSystemDir(name)) skipped.system.push(relPath)
+          else {
+            dirs.push(relPath)
+            await walk(path, relPath)
+          }
+        } else if (info.isFile()) {
+          files.push({ rel: relPath, dir: rel, name, path, size: info.size, mtimeMs: info.mtimeMs })
+        } else skipped.other.push(relPath)
       }
-      const info = await lstat(path)
-      if (info.isSymbolicLink()) skipped.symlinks.push(relPath)
-      else if (info.isDirectory()) {
-        if (isSystemDir(name)) {
-          skipped.system.push(relPath)
-          continue
-        }
-        dirs.push(relPath)
-        await walk(path, relPath)
-      } else if (info.isFile()) {
-        files.push({ rel: relPath, dir: rel, name, path, size: info.size, mtimeMs: info.mtimeMs })
-      } else skipped.other.push(relPath)
     }
   }
   await walk(source, '')
@@ -153,13 +154,14 @@ export async function loadState(statePath, { account, source }) {
   }
   const parsed = JSON.parse(raw)
   // Another account's ids mean nothing here: start over for this one.
-  if (!parsed || parsed.version !== STATE_VERSION || parsed.account !== account) return fresh
+  if (!parsed || parsed.version !== STATE_VERSION || parsed.account !== account || parsed.source !== source) return fresh
   return {
     ...fresh,
     rootFolderId: parsed.rootFolderId ?? null,
     folders: parsed.folders ?? {},
     files: parsed.files ?? {},
     pending: parsed.pending ?? {},
+    inventory: parsed.inventory ?? null,
   }
 }
 
@@ -326,6 +328,93 @@ async function verifyReady({ apiBaseUrl, accessToken, ids }) {
     for (const id of res.verified ?? []) ready.add(id)
   }
   return ready
+}
+
+const INVENTORY_PATH = '/api/files/push-inventory'
+const INVENTORY_PAGE_SIZE = 4000
+
+function addInventoryRow(totals, { id, folder_id, name_hash, size_declared }) {
+  const hash = createHash('md5').update(`${id}:${folder_id}:${name_hash ?? ''}:${size_declared ?? ''}`).digest('hex')
+  totals.count += 1
+  totals.revision ^= BigInt(`0x${hash}`)
+}
+
+function inventoryVersion(totals) {
+  return JSON.stringify(totals.map(({ count, revision }) => [count, revision.toString(2).padStart(128, '0')]))
+}
+
+async function checkInventory({ apiBaseUrl, accessToken, folderIds, createdThisRun, state, scan, signal, progress }) {
+  const ids = [...new Set([...folderIds.values()].map(({ id }) => id))].sort()
+  const scope = createHash('sha256').update(ids.join(',')).digest('hex')
+  const batches = []
+  const batchOf = new Map()
+  for (let i = 0; i < ids.length; i += 400) {
+    const batch = ids.slice(i, i + 400)
+    for (const id of batch) batchOf.set(id, batches.length)
+    batches.push(batch)
+  }
+  const request = (folderIds, summary, after) => withRetry(() => apiJson(
+    apiBaseUrl, accessToken, INVENTORY_PATH, { method: 'POST', body: { folderIds, summary, after } },
+  ))
+  const summaries = async () => {
+    const result = []
+    for (const batch of batches) {
+      if (signal?.aborted) return null
+      const { count, revision } = await request(batch, true)
+      if (!Number.isSafeInteger(count) || count < 0 || !/^[01]{128}$/.test(revision)) {
+        throw new Error('Invalid upload inventory summary')
+      }
+      result.push({ count, revision: BigInt(`0b${revision}`) })
+    }
+    return result
+  }
+  let totals
+  try {
+    totals = await summaries()
+  } catch (err) {
+    if (err.status === 404 || err.status === 405) return null
+    throw err
+  }
+  if (totals === null) return null
+  const version = inventoryVersion(totals)
+  const checkpoint = state.inventory
+  if (checkpoint?.scope === scope && checkpoint.version === version &&
+      scan.files.every((f) => Object.hasOwn(state.files, f.rel) || checkpoint.unmatched?.[f.rel] === f.size)) {
+    return { scope, totals, batchOf }
+  }
+
+  progress(`Checking existing uploads in ${ids.length} vault folders…`)
+  const rows = new Map()
+  const names = new Map()
+  let listed = 0
+  const listedTotals = batches.map(() => ({ count: 0, revision: 0n }))
+  for (const [index, batch] of batches.entries()) {
+    if (totals[index].count === 0) continue
+    let after
+    do {
+      if (signal?.aborted) return null
+      const { files } = await request(batch, false, after)
+      if (!Array.isArray(files) || files.length > INVENTORY_PAGE_SIZE) {
+        throw new Error('Invalid upload inventory page')
+      }
+      for (const row of files) {
+        if (typeof row.id !== 'string' || batchOf.get(row.folder_id) !== index || (after && row.id <= after)) {
+          throw new Error('Invalid upload inventory cursor')
+        }
+        after = row.id
+        addInventoryRow(listedTotals[index], row)
+        rows.set(row.id, row)
+        if (!createdThisRun.has(row.folder_id) && row.name_hash && row.size_declared != null) {
+          names.set(`${row.folder_id}:${row.name_hash}:${row.size_declared}`, row.id)
+        }
+      }
+      listed += files.length
+      if (files.length < INVENTORY_PAGE_SIZE) break
+      progress(`Checked ${listed} existing uploads…`)
+    } while (after)
+  }
+  const stable = version === inventoryVersion(listedTotals)
+  return { rows, names, scope, totals: stable ? totals : null, batchOf }
 }
 
 const fmtBytes = (n) => {
@@ -596,22 +685,69 @@ export async function runPush({
     await save()
   }
 
+  const inventory = await checkInventory({ apiBaseUrl, accessToken, folderIds, createdThisRun, state, scan, signal, progress })
+  if (signal?.aborted) return interrupted()
   const todo = []
+  const validated = new Set()
   for (const f of scan.files) {
-    const done = state.files[f.rel]
-    if (done && done.signature === signatureOf(f)) summary.alreadyThere += 1
-    else todo.push(f)
+    const done = Object.hasOwn(state.files, f.rel) ? state.files[f.rel] : null
+    const target = folderIds.get(f.dir)
+    const row = inventory?.rows?.get(done?.fileId)
+    const nameHash = inventory?.rows ? hashMetadataV4(vaultName(f.name).toLowerCase(), rootKeyB64) : null
+    const matches = row?.folder_id === target.id &&
+      (row.name_hash == null || row.name_hash === nameHash) &&
+      (row.size_declared == null || Number(row.size_declared) === f.size)
+    if (done?.signature === signatureOf(f) && (!inventory?.rows || matches)) {
+      if (inventory?.rows) validated.add(f.rel)
+      summary.alreadyThere += 1
+      continue
+    }
+    if (inventory?.rows) {
+      const hit = inventory.names.get(`${target.id}:${nameHash}:${f.size}`)
+      if (hit && hit !== done?.fileId) {
+        state.files[f.rel] = { signature: signatureOf(f), fileId: hit }
+        validated.add(f.rel)
+        summary.alreadyThere += 1
+        continue
+      }
+    }
+    todo.push(f)
+  }
+  if (inventory?.rows) {
+    // Drop stale records for paths absent from this scan as well. A later
+    // scan may include them under different dotfile/system-file options.
+    for (const [rel, done] of Object.entries(state.files)) {
+      if (validated.has(rel)) continue
+      const dir = rel.slice(0, Math.max(0, rel.lastIndexOf('/')))
+      const row = inventory.rows.get(done.fileId)
+      const localName = rel.slice(rel.lastIndexOf('/') + 1)
+      if (!row || row.folder_id !== folderIds.get(dir)?.id ||
+          (row.size_declared != null && String(row.size_declared) !== done.signature?.split(':', 1)[0]) ||
+          (row.name_hash != null && row.name_hash !== hashMetadataV4(vaultName(localName).toLowerCase(), rootKeyB64))) {
+        delete state.files[rel]
+      }
+    }
+    state.inventory = inventory.totals ? {
+      scope: inventory.scope,
+      version: inventoryVersion(inventory.totals),
+      unmatched: Object.fromEntries(todo.map(({ rel, size }) => [rel, size])),
+    } : null
+    await save()
+  } else if (!inventory) {
+    state.inventory = null
   }
   // Not in this machine's record (a fresh machine, the agent, a deleted state
   // file, an older CLI): a file of the same name and size already in the
   // vault folder is the same file. Use it instead of uploading a second copy.
   // Only folders that existed before this run can hold one.
   const byDir = new Map()
-  for (const f of todo) {
-    const target = folderIds.get(f.dir)
-    if (!target || createdThisRun.has(target.id)) continue
-    if (!byDir.has(f.dir)) byDir.set(f.dir, [])
-    byDir.get(f.dir).push(f)
+  if (!inventory) {
+    for (const f of todo) {
+      const target = folderIds.get(f.dir)
+      if (!target || createdThisRun.has(target.id)) continue
+      if (!byDir.has(f.dir)) byDir.set(f.dir, [])
+      byDir.get(f.dir).push(f)
+    }
   }
   if (byDir.size) {
     const { decryptStoredName } = await import('./thumbnailBackfill.mjs')
@@ -771,6 +907,14 @@ export async function runPush({
             }
           }
           inFlightBytes -= progressed
+          if (inventory?.totals) {
+            addInventoryRow(inventory.totals[inventory.batchOf.get(folder.id)], {
+              id: fileId, folder_id: folder.id, size_declared: entry.size,
+              name_hash: hashMetadataV4(vaultName(f.name).toLowerCase(), rootKeyB64),
+            })
+            state.inventory.version = inventoryVersion(inventory.totals)
+            if (state.inventory.unmatched) delete state.inventory.unmatched[f.rel]
+          }
           state.files[f.rel] = { signature: signatureOf(entry), fileId }
           delete state.pending[f.rel]
           await save()

@@ -4,11 +4,10 @@
 // default format, written by @shieldfive/crypto (see the end of this file). Same @noble versions as the apps
 // (@noble/ciphers@2, @noble/hashes@2) so the bytes match.
 
-import { createHmac, webcrypto } from 'node:crypto'
+import { createHash, createHmac, webcrypto } from 'node:crypto'
 
 import { gcm } from '@noble/ciphers/aes.js'
 import { argon2id } from '@noble/hashes/argon2.js'
-import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import sodium from 'libsodium-wrappers-sumo'
 
@@ -71,9 +70,8 @@ export function unwrapKeyB64({ wrappingKeyB64, wrappedKeyB64, ivB64 }) {
 }
 
 export function hashMetadataV4(input, rootKeySecret) {
-  const hmacKey = sha256(utf8(rootKeySecret))
-  const signature = hmac(sha256, hmacKey, utf8(input))
-  return `v4:${bytesToHex(signature)}`
+  const hmacKey = createHash('sha256').update(rootKeySecret).digest()
+  return `v4:${createHmac('sha256', hmacKey).update(input).digest('hex')}`
 }
 
 const ARGON2_PARAMS = {

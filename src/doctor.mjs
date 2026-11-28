@@ -60,9 +60,10 @@ function checkTls(url, { address, family }) {
 }
 
 export async function runDoctor({
-  apiBaseUrl, getSession, dnsCheck = checkDns, tlsCheck = checkTls,
+  apiBaseUrl, getSession, verbose = false, dnsCheck = checkDns, tlsCheck = checkTls,
 }) {
   const report = []
+  const routes = [['s3', verbose ? 'S3 PUT' : 'storage'], ['native', verbose ? 'Native direct' : 'backup route']]
   const pass = (label, detail = '') => report.push(`PASS ${label}${detail ? ` (${detail})` : ''}`)
   const fail = (label, detail) => report.push(`FAIL ${label} (${detail})`)
   const skip = (label) => report.push(`SKIP ${label}`)
@@ -91,20 +92,20 @@ export async function runDoctor({
   }
   if (!session) {
     if (!report.some((line) => line.startsWith('FAIL Sign-in'))) fail('Sign-in', 'run sf login and retry')
-    for (const label of ['S3 PUT', 'Native direct']) {
+    for (const [, label] of routes) {
       skip(`Test upload ${label}`)
       skip(`Delete test upload ${label}`)
     }
     return report
   }
 
-  for (const [mode, label] of [['s3', 'S3 PUT'], ['native', 'Native direct']]) {
-    await probeUpload({ apiBaseUrl, session, mode, label, dnsCheck, tlsCheck, report, pass, fail, skip })
+  for (const [mode, label] of routes) {
+    await probeUpload({ apiBaseUrl, session, mode, label, verbose, dnsCheck, tlsCheck, report, pass, fail, skip })
   }
   return report
 }
 
-async function probeUpload({ apiBaseUrl, session, mode, label, dnsCheck, tlsCheck, report, pass, fail, skip }) {
+async function probeUpload({ apiBaseUrl, session, mode, label, verbose, dnsCheck, tlsCheck, report, pass, fail, skip }) {
   const test = `Test upload ${label}`
   const cleanup = `Delete test upload ${label}`
   const { accessToken, rootKey } = session
@@ -117,7 +118,7 @@ async function probeUpload({ apiBaseUrl, session, mode, label, dnsCheck, tlsChec
   const detail = (err) => [
     err.status ? `HTTP ${err.status}` : (err.networkCode ?? 'REQUEST_FAILED'),
     err.storageFailure && /\(RequestTimeTooSkewed, clock skew\)$/.test(err.message) ? 'clock skew' : null,
-    host,
+    verbose ? host : null,
   ].filter(Boolean).join(', ')
   try {
     // Ready files can only be hard-deleted from the Bin on a vault that has one.
@@ -143,9 +144,9 @@ async function probeUpload({ apiBaseUrl, session, mode, label, dnsCheck, tlsChec
             let addresses
             try {
               addresses = await dnsCheck(url.hostname.replace(/^\[|\]$/g, ''))
-              pass('Storage DNS', host)
+              pass('Storage DNS', verbose ? host : '')
             } catch (err) {
-              fail('Storage DNS', `${networkCode(err)}, ${host}`)
+              fail('Storage DNS', verbose ? `${networkCode(err)}, ${host}` : networkCode(err))
             }
             const probes = await Promise.all((addresses ?? []).map(async (entry) => {
               try {
@@ -161,10 +162,13 @@ async function probeUpload({ apiBaseUrl, session, mode, label, dnsCheck, tlsChec
               const results = probes.filter((probe) => probe.family === family)
               if (!results.length) skip(label)
               for (const { address, error } of results) {
-                const target = `${host}, ${address}`
+                const target = verbose ? `${host}, ${address}` : ''
                 if (!error) pass(label, target)
-                else if (reachable) report.push(`WARN ${label} (${error}, ${target})`)
-                else fail(label, `${error}, ${target}`)
+                else {
+                  const detail = target ? `${error}, ${target}` : error
+                  if (reachable) report.push(`WARN ${label} (${detail})`)
+                  else fail(label, detail)
+                }
               }
             }
           }
@@ -172,7 +176,7 @@ async function probeUpload({ apiBaseUrl, session, mode, label, dnsCheck, tlsChec
         },
         onPartUploaded: () => { step = 'Complete upload' },
       })
-      pass(test, `session, one part, complete, ${host}`)
+      pass(test, `session, one part, complete${verbose && host ? `, ${host}` : ''}`)
     } finally {
       folderKey?.fill(0)
     }
