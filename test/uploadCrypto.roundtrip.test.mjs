@@ -79,3 +79,10 @@ test('hashMetadataV4 is deterministic and v4-prefixed', () => {
   assert.equal(h1, h2)
   assert.match(h1, /^v4:[0-9a-f]{64}$/)
 })
+
+test('keyed filename hash stays byte-compatible with the existing v4 format', () => {
+  assert.equal(
+    hashMetadataV4('café.png', 'root-key-fixture'),
+    'v4:8243a34895e3a46a87566b096d68a4e072f7300b787bc8a6b882d37c4b9bd374',
+  )
+})

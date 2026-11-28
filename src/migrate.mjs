@@ -688,6 +688,7 @@ export async function runPush({
   const inventory = await checkInventory({ apiBaseUrl, accessToken, folderIds, createdThisRun, state, scan, signal, progress })
   if (signal?.aborted) return interrupted()
   const todo = []
+  const validated = new Set()
   for (const f of scan.files) {
     const done = Object.hasOwn(state.files, f.rel) ? state.files[f.rel] : null
     const target = folderIds.get(f.dir)
@@ -697,6 +698,7 @@ export async function runPush({
       (row.name_hash == null || row.name_hash === nameHash) &&
       (row.size_declared == null || Number(row.size_declared) === f.size)
     if (done?.signature === signatureOf(f) && (!inventory?.rows || matches)) {
+      if (inventory?.rows) validated.add(f.rel)
       summary.alreadyThere += 1
       continue
     }
@@ -704,6 +706,7 @@ export async function runPush({
       const hit = inventory.names.get(`${target.id}:${nameHash}:${f.size}`)
       if (hit && hit !== done?.fileId) {
         state.files[f.rel] = { signature: signatureOf(f), fileId: hit }
+        validated.add(f.rel)
         summary.alreadyThere += 1
         continue
       }
@@ -714,6 +717,7 @@ export async function runPush({
     // Drop stale records for paths absent from this scan as well. A later
     // scan may include them under different dotfile/system-file options.
     for (const [rel, done] of Object.entries(state.files)) {
+      if (validated.has(rel)) continue
       const dir = rel.slice(0, Math.max(0, rel.lastIndexOf('/')))
       const row = inventory.rows.get(done.fileId)
       const localName = rel.slice(rel.lastIndexOf('/') + 1)
