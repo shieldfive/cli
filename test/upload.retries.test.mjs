@@ -478,6 +478,7 @@ test('doctor reports API time, DNS, TLS, both upload paths and Bin deletion', as
   t.after(server.close)
   connectPodToTestServer(t, server)
   const report = await runDoctor({
+    verbose: true,
     apiBaseUrl: server.base, getSession: () => ({ rootKey, accessToken: 'private-token' }),
     dnsCheck: async () => [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }],
     tlsCheck: async (url, { address }) => {
@@ -515,9 +516,9 @@ test('doctor reports skew and DNS failures without exposing signed URL or provid
   assert.ok(Math.abs(skewSeconds - 300) <= 2, `reported skew: ${skewSeconds} s`)
   assert.match(report.join('\n'), /FAIL Storage DNS.*ENOTFOUND/)
   assert.match(report.join('\n'), /SKIP Storage TLS IPv4/)
-  assert.match(report.join('\n'), /FAIL Test upload S3 PUT \/ Send storage part.*ENOTFOUND/)
-  assert.match(report.join('\n'), /PASS Test upload Native direct/)
-  assert.doesNotMatch(report.join('\n'), /signature|private|secret-key/)
+  assert.match(report.join('\n'), /FAIL Test upload storage \/ Send storage part.*ENOTFOUND/)
+  assert.match(report.join('\n'), /PASS Test upload backup route/)
+  assert.doesNotMatch(report.join('\n'), /signature|private|secret-key|backblaze|127\.0\.0\.1/)
 })
 
 test('a stalled complete response body times out and retries the same manifest', async (t) => {

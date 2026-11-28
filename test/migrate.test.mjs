@@ -2,7 +2,7 @@
 // against a stub of the folder and verify endpoints with an injected uploader.
 
 import assert from 'node:assert/strict'
-import { webcrypto } from 'node:crypto'
+import { createHash, webcrypto } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +11,7 @@ import { afterEach, beforeEach, test } from 'node:test'
 import { decryptName, parseNameEnvelope } from '@shieldfive/crypto/vault'
 
 import { isRunFatal, isTransient, runPush, scanTree } from '../src/migrate.mjs'
-import { base64ToBytes, bytesToBase64, unwrapKeyB64 } from '../src/uploadCrypto.mjs'
+import { base64ToBytes, bytesToBase64, hashMetadataV4, unwrapKeyB64 } from '../src/uploadCrypto.mjs'
 
 const rootKey = webcrypto.getRandomValues(new Uint8Array(32))
 let dir
@@ -320,4 +320,62 @@ test('native small-file workers ramp up and back off after congestion', async ()
   assert.equal(peak, 8)
   assert.ok(postCongestion > 3)
   assert.equal(postPeak, 3)
+})
+
+test('batched inventory paginates once, resumes with one summary, and invalidates on a same-count rename', async () => {
+  const src = join(dir, 'Inventory')
+  const statePath = join(dir, 'manifest.json')
+  await mkdir(src)
+  await writeFile(join(src, 'same.txt'), 'old')
+  const args = { source: src, apiBaseUrl: 'https://x.test', accessToken: 't', rootKey, account: 'a@x', statePath, ...quiet }
+  const fetch = globalThis.fetch
+  const uploads = []
+  const upload = fakeUploader(uploads)
+  const remote = []
+  let summaries = 0
+  let pages = 0
+  globalThis.fetch = async (url, init) => {
+    if (new URL(url).pathname !== '/api/files/push-inventory') return fetch(url, init)
+    const { folderIds, summary, after } = JSON.parse(init.body)
+    const rows = remote.filter(({ folder_id }) => folderIds.includes(folder_id))
+    if (summary) {
+      summaries++
+      let digest = 0n
+      for (const { id, folder_id, name_hash, size_declared } of rows) {
+        const hash = createHash('md5').update(`${id}:${folder_id}:${name_hash ?? ''}:${size_declared ?? ''}`).digest('hex')
+        digest ^= BigInt(`0x${hash}`)
+      }
+      return Response.json({ count: rows.length, revision: digest.toString(2).padStart(128, '0') })
+    }
+    pages++
+    return Response.json({ files: rows.filter(({ id }) => !after || id > after).sort((a, b) => a.id < b.id ? -1 : 1).slice(0, 4000) })
+  }
+  args.uploadFn = async (file) => {
+    await upload(file)
+    remote.push({
+      id: file.rowId, folder_id: file.folderId,
+      name_hash: hashMetadataV4(file.name.toLowerCase(), bytesToBase64(rootKey)),
+      size_declared: file.size,
+    })
+  }
+
+  assert.equal((await runPush(args)).uploaded, 1)
+  assert.equal(pages, 0)
+  assert.equal((await runPush(args)).alreadyThere, 1)
+  assert.equal(summaries, 2)
+  assert.equal(pages, 0)
+
+  const folder_id = uploads[0].folderId
+  remote.push(...Array.from({ length: 4000 }, (_, i) => ({
+    id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    folder_id, name_hash: null, size_declared: null,
+  })))
+  assert.equal((await runPush(args)).alreadyThere, 1)
+  assert.equal(pages, 2)
+
+  remote[0].name_hash = 'renamed'
+  assert.equal((await runPush(args)).uploaded, 1)
+  assert.equal(pages, 4)
+  assert.equal((await runPush(args)).alreadyThere, 1)
+  assert.equal(pages, 4)
 })

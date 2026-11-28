@@ -193,8 +193,9 @@ re-upload everything; `sf verify` needs the agent.
 
 Run `sf doctor` on the machine that uploads. It checks API reachability, clock
 skew, and storage DNS and TLS for each resolved IPv4 and IPv6 address. With a
-signed-in session, it uploads one tiny encrypted test file and deletes it. You can share the report without sharing
-credentials or file names.
+signed-in session, it uploads a tiny encrypted test file on each route and
+deletes it. Use `--verbose` or `--debug` to include storage hostnames and
+probe addresses. The report omits signed URLs, credentials, and file names.
 
 If IPv4 TLS passes and IPv6 TLS times out, the storage client can fall back to
 IPv4. To force IPv4 for storage, run `sf logout` and then

@@ -10,6 +10,7 @@
 // also carries the header. The header's file_id is the row id the server
 // assigned at create-upload-session, so the stored object is bound to its row.
 
+import { storageHost } from './storageOutput.mjs'
 import { constants as fsConstants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { createHash, webcrypto } from 'node:crypto'
@@ -323,6 +324,7 @@ async function sendStorage(url, init, operation) {
     res = await networkRequest(url, { ...init, redirect: 'error', dispatcher: storageDispatcher }, operation, STORAGE_REQUEST_TIMEOUT_MS)
   } catch (err) {
     err.storageFailure = true
+    err.message = `${operation} failed (${err.networkCode}) at ${storageHost(host)}`
     throw err
   }
   if (res.ok) return res
@@ -330,7 +332,7 @@ async function sendStorage(url, init, operation) {
   const candidate = /<Code>([A-Za-z_]+)<\/Code>|"code"\s*:\s*"([A-Za-z_]+)"/.exec(body)
   const code = candidate?.[1] ?? candidate?.[2]
   const error = responseError(operation, res)
-  error.message += ` at ${host}`
+  error.message += ` at ${storageHost(host)}`
   if (STORAGE_CODES.has(code)) error.message += ` (${code}${code === 'RequestTimeTooSkewed' ? ', clock skew' : ''})`
   error.storageFailure = true
   error.host = host
@@ -354,7 +356,7 @@ async function timeUpload(phase, run) {
 }
 
 async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, onRetry, beforeStorage, directUpload }) {
-  const operation = 'Get native upload target'
+  const operation = 'Get backup route target'
   const auth = { refreshed: false }
   const { objectKey, stagedFileId } = await withUploadRetry(async () => {
     try {
@@ -378,7 +380,7 @@ async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, o
           !/^\/b2api\/v[1-4]\/b2_upload_file(?:\/|$)/.test(url.pathname) ||
           typeof credentials.authorizationToken !== 'string' || !credentials.authorizationToken ||
           typeof target?.objectKey !== 'string' || !target.objectKey) {
-        throw new Error('Native direct upload target is invalid.')
+        throw new Error('Backup route upload target is invalid.')
       }
       await beforeStorage?.(url)
       const receipt = await timeUpload('native_pod', async () => {
@@ -393,8 +395,14 @@ async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, o
               'Content-Length': String(ciphertext.byteLength),
             },
             body: ciphertext,
-          }, 'Native direct upload')
-          return await readJson(uploaded, 'Native direct upload')
+          }, 'Backup route upload')
+          try {
+            return await readJson(uploaded, 'Backup route upload')
+          } catch (error) {
+            throw Object.assign(new Error(`Backup route upload reply failed at ${storageHost(new URL(credentials.uploadUrl).host)}`, { cause: error }), {
+              uploadNetworkError: true, networkCode: error.networkCode,
+            })
+          }
         } catch (error) {
           delete directUpload.target
           if (error.status === 503 || error.status === 429 || error.storageBusy) directUpload.onCongestion?.()
@@ -403,7 +411,7 @@ async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, o
       })
       if (typeof receipt?.fileId !== 'string' ||
           !/^[a-zA-Z0-9_-]{1,200}$/.test(receipt.fileId)) {
-        throw new Error('Native direct upload returned an invalid version ID.')
+        throw new Error('Backup route upload returned an invalid version ID.')
       }
       if (credentials !== cached && directUpload.reuseTargets) {
         directUpload.target = {
@@ -423,7 +431,7 @@ async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, o
   // Retry promotion with the same staged version. A lost response can arrive
   // after the server already copied and deleted that version.
   await withUploadRetry(() => timeUpload('native_promote', async () => {
-    const operation = 'Promote native upload'
+    const operation = 'Confirm backup route upload'
     try {
       const promoted = await apiRequest({
         url: new URL(NATIVE_UPLOAD_PATH, apiBaseUrl), accessToken,
@@ -530,7 +538,7 @@ async function uploadDirect({ apiBaseUrl, accessToken, session, parts, nameEncry
       })
     } catch (err) {
       if (directUpload.mode === 's3' || !canFallback(err)) throw err
-      onRetry?.(`${err.message}; trying a direct native upload`)
+      onRetry?.(`${err.message}; trying the backup route`)
       try {
         await postNative({ apiBaseUrl, accessToken, fileId: session.fileId, ciphertext, sha1, onRetry, beforeStorage, directUpload })
       } catch (nativeError) {
@@ -617,7 +625,7 @@ async function uploadMultipart({ apiBaseUrl, accessToken, session, parts, nameEn
             const tag = res.headers.get('etag')
             void res.body?.cancel().catch(() => {})
             if (tag !== checksum && tag !== `"${checksum}"`) {
-              throw Object.assign(new Error(`${operation} returned an invalid checksum at ${new URL(uploadUrl).host}`), { storageFailure: true })
+              throw Object.assign(new Error(`${operation} returned an invalid checksum at ${storageHost(new URL(uploadUrl).host)}`), { storageFailure: true })
             }
             return tag
           }, onRetry, STORAGE_ATTEMPTS)

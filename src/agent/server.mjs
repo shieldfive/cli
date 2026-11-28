@@ -323,6 +323,7 @@ export function createAgent({
           networkDeadlines: true,
           storageAddressFamilies: true,
           nativeDirectFallback: true,
+          pushInventory: true,
           account: session.userId,
           idleLocksInSec: Math.max(0, Math.round((idleDeadline - now()) / 1000)),
           pid: process.pid,
@@ -331,7 +332,7 @@ export function createAgent({
         const { runDoctor } = await import('../doctor.mjs')
         const rootKey = Buffer.from(key)
         try {
-          return await runDoctor({ apiBaseUrl: config.apiBaseUrl, getSession: () => ({ accessToken, rootKey }) })
+          return await runDoctor({ apiBaseUrl: config.apiBaseUrl, verbose: req.args.verbose === true, getSession: () => ({ accessToken, rootKey }) })
         } finally {
           rootKey.fill(0)
         }

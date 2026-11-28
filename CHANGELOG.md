@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.9
+
+- Resume recursive pushes using a batched vault inventory and a locally saved
+  manifest validated against the server before reuse.
+- Show storage and backup route labels in normal output. Use `--verbose` or
+  `--debug` for hostname details without exposing signed URLs.
+
 ## 0.6.8
 
 - Reuse a native upload target per push worker and rotate it if the pod rejects an upload.
