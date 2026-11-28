@@ -822,7 +822,11 @@ export async function runPush({
     ? await thumbnailSupportFn().catch(() => ({ image: false, video: false }))
     : { image: false, video: false }
   const todoBytes = todo.reduce((s, f) => s + f.size, 0)
-  const counts = () => `${summary.uploaded}/${summary.total} files uploaded (${summary.alreadyThere} already in the vault, ${summary.failed.length} failed)`
+  const countFormat = new Intl.NumberFormat('en-US')
+  const count = (value) => countFormat.format(value)
+  const counts = () =>
+    `${count(summary.uploaded + summary.alreadyThere)}/${count(summary.total)} done ` +
+    `(${count(summary.uploaded)} uploaded this run, ${count(summary.alreadyThere)} already in the vault, ${count(summary.failed.length)} failed)`
   progress(`Starting uploads: ${counts()}. ${todo.length} queued, up to ${workers.length} at a time.`)
 
   let inFlightBytes = 0
