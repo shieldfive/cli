@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.10
+
+- Follow server-assigned failover storage for single-part and multipart vault
+  uploads, including when a push previously switched to native direct uploads.
+
 ## 0.6.9
 
 - Resume recursive pushes using a batched vault inventory and a locally saved

@@ -535,6 +535,40 @@ test('direct push: presigned PUT, no Authorization, no b2FileId at finalize', as
   assert.equal(finalizeBody.ciphertextHash, putSha1) // single part
 })
 
+test('direct failover PUT takes precedence over cached native mode', async (t) => {
+  t.mock.method(Math, 'random', () => 0)
+  const rootKey = webcrypto.getRandomValues(new Uint8Array(32))
+  const directUpload = { mode: 'native' }
+  let puts = 0
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input)
+    if (url.pathname === '/api/files/create-upload-session') {
+      return Response.json({
+        uploadKind: 'direct', fileId: FILE_ID, nativeDirect: false,
+        uploadUrl: 'https://secondary.test/object', proofKey: PROOF_KEY,
+      })
+    }
+    if (url.pathname === '/api/files/upload-part-url') {
+      return Response.json({ uploadKind: 'direct', uploadUrl: 'https://secondary.test/object' })
+    }
+    if (url.hostname === 'secondary.test') {
+      assert.equal(init.method, 'PUT')
+      if (++puts === 1) return new Response(null, { status: 503 })
+      return new Response(null)
+    }
+    if (url.pathname === '/api/files/complete-upload') return Response.json({ ok: true })
+    assert.fail(`unexpected request: ${url.pathname}`)
+  })
+  await withTempFile(Buffer.alloc(20), (path) =>
+    uploadFile({
+      apiBaseUrl: API, accessToken: 'tok', rootKey, name: 'photo.jpg', path, size: 20,
+      rowId: FILE_ID, directUpload,
+    }),
+  )
+  assert.equal(puts, 2)
+  assert.equal(directUpload.mode, 'native')
+})
+
 test('signed multipart refreshes credentials across storage and allocation faults', async (t) => {
   t.mock.method(Math, 'random', () => 0)
   const rootKey = webcrypto.getRandomValues(new Uint8Array(32))
@@ -547,7 +581,7 @@ test('signed multipart refreshes credentials across storage and allocation fault
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     const url = new URL(input)
     if (url.pathname === '/api/files/create-upload-session') {
-      assert.equal(JSON.parse(init.body).vaultS3Multipart, false)
+      assert.equal(JSON.parse(init.body).vaultS3Multipart, 'failover')
       return Response.json({
         uploadKind: 's3-multipart', fileId: FILE_ID, b2FileId: 'storage-id', chunkSize: 8,
         framesPerPart: 1, proofKey: PROOF_KEY,
