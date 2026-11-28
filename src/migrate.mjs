@@ -33,6 +33,7 @@ import {
   storageFailureLimit,
   retryDelayMs,
   uploadFile,
+  createUploadBatch,
 } from './upload.mjs'
 import {
   base64ToBytes,
@@ -856,6 +857,7 @@ export async function runPush({
   const storageFailures = storageFailureLimit()
   const stopping = () => summary.stoppedBy || signal?.aborted
 
+  const uploadBatch = createUploadBatch(apiBaseUrl, accessToken)
   const uploadOne = async (f, directUpload) => {
     const before = await lstat(f.path).catch(() => null)
     if (!before?.isFile()) {
@@ -892,6 +894,7 @@ export async function runPush({
               folderKey: base64ToBytes(folder.key),
               thumbnail,
               directUpload,
+              uploadBatch,
               onRetry: (message) => progress(`${f.rel}: ${message}`),
               onPartUploaded: () => { lastUploadProgress = Date.now() },
               onPlaintextChunk: (c) => {

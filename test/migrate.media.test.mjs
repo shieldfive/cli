@@ -227,10 +227,10 @@ test('Media push reports totals and resolves a pending finalize on resume', asyn
     },
     progress: (message) => {
       reports.push(message)
-      if (message.startsWith('progress:')) onTick()
+      if (message.startsWith('progress:') && message.endsWith('/s read')) onTick()
     },
   })
-  assert.match(reports.find((message) => message.startsWith('progress:')), /^progress: 1\/3 done \(0 uploaded this run, 1 already in the vault, 0 failed\), .+, .+\/s read$/)
+  assert.match(reports.find((message) => message.startsWith('progress:') && message.endsWith('/s read')), /^progress: 1\/3 done \(0 uploaded this run, 1 already in the vault, 0 failed\), .+, .+\/s read$/)
   assert.equal(resumed.alreadyThere, 1)
   assert.equal(resumed.uploaded, 2)
   assert.equal(resumed.foldersCreated, 0)
