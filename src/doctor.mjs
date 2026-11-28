@@ -137,7 +137,7 @@ async function probeUpload({ apiBaseUrl, session, mode, label, verbose, dnsCheck
     try {
       await uploadFile({
         apiBaseUrl, accessToken, rootKey, name, path, size: 10, rowId,
-        folderId: bin?.id ?? null, folderKey, directUpload: { mode },
+        folderId: bin?.id ?? null, folderKey, directUpload: { mode, requireNative: mode === 'native' },
         beforeStorage: async (url) => {
           if (host !== url.host) {
             host = url.host

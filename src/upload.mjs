@@ -227,9 +227,9 @@ export async function createUploadSession({
   // Replays of this row ID must carry the same encrypted name and wrapped key.
   const payload = JSON.stringify({
     clientUploadId: rowId,
-    // Use file-scoped native B2 credentials for multipart. The regional
-    // S3 endpoint can be unreachable even when B2's upload pods work.
-    vaultS3Multipart: false,
+    // Keep native multipart on the primary, while permitting signed S3 on
+    // the secondary when the server routes this session to failover.
+    vaultS3Multipart: 'failover',
     name_encrypted: JSON.stringify(nameEnvelopeV6),
     nameHash: hashMetadataV4(name.toLowerCase(), rootKeyB64),
     csk_wrapped: cskEnvelope.wrapped,
@@ -451,7 +451,7 @@ async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, o
   }), onRetry, STORAGE_ATTEMPTS)
 }
 
-async function putDirectPresigned({ context, session, ciphertext, onRetry, beforeStorage, directUpload }) {
+async function putDirectPresigned({ context, session, ciphertext, onRetry, beforeStorage, canUseNative }) {
   await withUploadRetry(async (attempt) => {
     const credentials = attempt === 1
       ? session
@@ -466,7 +466,7 @@ async function putDirectPresigned({ context, session, ciphertext, onRetry, befor
       body: ciphertext,
     }, 'Direct upload')
     void res.body?.cancel().catch(() => {})
-  }, onRetry, STORAGE_ATTEMPTS, directUpload.mode === 's3' ? undefined : canFallback)
+  }, onRetry, STORAGE_ATTEMPTS, canUseNative ? canFallback : undefined)
 }
 
 async function finalizeUpload({
@@ -515,6 +515,9 @@ async function finalizeUpload({
 // the presigned URL, finalize. No b2FileId is sent -- the server HEADs the
 // stored object and derives the storage id itself.
 async function uploadDirect({ apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage, directUpload, empty = false }) {
+  if (session.nativeDirect === false && directUpload.requireNative) {
+    throw new Error('Native direct upload is unavailable for this storage session.')
+  }
   let ciphertext = null
   for await (const part of parts) {
     if (ciphertext !== null) {
@@ -530,14 +533,15 @@ async function uploadDirect({ apiBaseUrl, accessToken, session, parts, nameEncry
     ? computeV3EmptyUploadProof({ proofKeyHex: session.proofKey, header: ciphertext })
     : await computeV3UploadProof({ proofKeyHex: session.proofKey, part0: ciphertext })
 
-  if (directUpload.mode !== 'native') {
+  const canUseNative = session.nativeDirect !== false && directUpload.mode !== 's3'
+  if (!canUseNative || directUpload.mode !== 'native') {
     try {
       await putDirectPresigned({
         context: { apiBaseUrl, accessToken, fileId: session.fileId, auth: { refreshed: false } },
-        session, ciphertext, onRetry, beforeStorage, directUpload,
+        session, ciphertext, onRetry, beforeStorage, canUseNative,
       })
     } catch (err) {
-      if (directUpload.mode === 's3' || !canFallback(err)) throw err
+      if (!canUseNative || !canFallback(err)) throw err
       onRetry?.(`${err.message}; trying the backup route`)
       try {
         await postNative({ apiBaseUrl, accessToken, fileId: session.fileId, ciphertext, sha1, onRetry, beforeStorage, directUpload })
