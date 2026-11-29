@@ -140,6 +140,56 @@ test('a rerun skips finished files and uploads only new files on a server with a
   assert.equal(server.calls.create, 4) // no folder made twice
 })
 
+test('eight concurrent completions get unique upload numbers and count each file once', { timeout: 5000 }, async () => {
+  const source = join(dir, 'Concurrent')
+  await mkdir(source)
+  await writeFile(join(source, 'existing.txt'), 'old')
+  const args = {
+    source, apiBaseUrl: 'https://x.test', accessToken: 't', rootKey,
+    account: 'a@x', statePath: join(dir, 'state.json'), ...quiet,
+  }
+  const uploads = []
+  const upload = fakeUploader(uploads)
+  await runPush({ ...args, uploadFn: upload })
+  uploads.length = 0
+
+  const concurrency = 8
+  const names = Array.from({ length: concurrency }, (_, i) => `new-${i}.txt`)
+  await Promise.all(names.map((name) => writeFile(join(source, name), 'new')))
+  let release
+  const allStarted = new Promise((resolve) => { release = resolve })
+  let started = 0
+  const logs = []
+  const progress = []
+  const result = await runPush({
+    ...args, concurrency,
+    uploadFn: async (file) => {
+      if (++started === concurrency) release()
+      await allStarted
+      file.onPlaintextChunk(Buffer.from('new'))
+      return upload(file)
+    },
+    log: (line) => logs.push(line),
+    progress: (line) => progress.push(line),
+  })
+
+  const entries = logs.map((line) => {
+    const [, ordinal, name] = /^\[(\d+)\/8\] uploaded (new-\d+\.txt) /.exec(line)
+    return { ordinal: Number(ordinal), name }
+  })
+  assert.deepEqual(entries.map(({ ordinal }) => ordinal).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8])
+  assert.deepEqual(entries.map(({ name }) => name).sort(), names)
+  assert.deepEqual(uploads.map(({ name }) => name).sort(), names)
+  assert.equal(result.total, 9)
+  assert.equal(result.uploaded, 8)
+  assert.equal(result.alreadyThere, 1)
+  assert.equal(result.notStarted, 0)
+  assert.equal(result.bytesUploaded, 24)
+  assert.deepEqual(result.failed, [])
+  assert.match(progress.find((line) => line.startsWith('Starting uploads:')), /1\/9 done/)
+  assert.equal(progress.at(-1), '9/9 done (8 uploaded this run, 1 already in the vault, 0 failed)')
+})
+
 test('a pending upload that did finalize is settled by verify, not re-uploaded', async () => {
   const src = await makeTree()
   const statePath = join(dir, 'state.json')
