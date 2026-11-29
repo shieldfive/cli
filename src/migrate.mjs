@@ -831,7 +831,6 @@ export async function runPush({
   progress(`Starting uploads: ${counts()}. ${todo.length} queued, up to ${workers.length} at a time.`)
 
   let inFlightBytes = 0
-  let completed = 0
   const started = Date.now()
   let lastUploadProgress = started
   let lastWatchdogNotice = started
@@ -957,10 +956,9 @@ export async function runPush({
       nativeLimit++
       cleanNative = 0
     }
-    summary.uploaded += 1
+    const completed = ++summary.uploaded
     lastUploadProgress = Date.now()
     summary.bytesUploaded += entry.size
-    completed += 1
     const after = await lstat(f.path).catch(() => null)
     if (!after || signatureOf(after) !== signatureOf(entry)) {
       // What was read is in the vault; the file on disk is different now. Do

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.12
+
+- Give each completed upload a unique progress number when uploads run concurrently.
+
 ## 0.6.11
 
 - Include files already in the vault in push progress and retain the read speed.
