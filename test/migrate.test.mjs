@@ -433,3 +433,43 @@ test('batched inventory paginates once, resumes with one summary, and invalidate
   assert.equal((await runPush(args)).alreadyThere, 1)
   assert.equal(pages, 4)
 })
+
+test('sf push retries a same-size edit with a new checkpoint before finalizing', async () => {
+  const source = join(dir, 'input')
+  const path = join(source, 'one.txt')
+  await mkdir(source)
+  await writeFile(path, 'first!')
+  const fallbackFetch = globalThis.fetch
+  const created = [], discarded = [], finalized = []
+  globalThis.fetch = async (url, init) => {
+    switch (new URL(url).pathname) {
+      case '/api/files/create-upload-session': {
+        const { clientUploadId } = JSON.parse(init.body)
+        created.push(clientUploadId)
+        return Response.json({ uploadKind: 'direct', fileId: clientUploadId, uploadUrl: 'https://storage.test/put', proofKey: 'ab'.repeat(32) })
+      }
+      case '/put':
+        if (created.length === 1) await writeFile(path, 'second')
+        return new Response(null)
+      case '/api/files/delete':
+        discarded.push(...JSON.parse(init.body).ids)
+        return Response.json({})
+      case '/api/files/complete-upload':
+        finalized.push(JSON.parse(init.body).fileId)
+        return Response.json({ ok: true })
+      default:
+        return fallbackFetch(url, init)
+    }
+  }
+  const statePath = join(dir, 'state.json')
+  const result = await runPush({
+    source, statePath, apiBaseUrl: 'https://x.test', accessToken: 't',
+    rootKey, account: 'a@x', thumbnails: false, ...quiet,
+  })
+  assert.equal(result.uploaded, 1)
+  assert.equal(created.length, 2)
+  assert.deepEqual(discarded, [created[0]])
+  assert.deepEqual(finalized, [created[1]])
+  const state = JSON.parse(await readFile(statePath, 'utf8'))
+  assert.equal(state.files['one.txt'].fileId, created[1])
+})

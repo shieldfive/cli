@@ -846,7 +846,7 @@ async function serverAcceptsEmptyFiles({ apiBaseUrl, accessToken }) {
   }
 }
 
-class UploadSourceChangedError extends Error {
+export class UploadSourceChangedError extends Error {
   constructor() {
     super('The source file changed during upload. Retry when it stops changing.')
   }
