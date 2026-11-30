@@ -12,7 +12,7 @@
 
 import { storageHost } from './storageOutput.mjs'
 import { constants as fsConstants } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { lstat, open } from 'node:fs/promises'
 import { createHash, webcrypto } from 'node:crypto'
 
 import { Agent } from 'undici'
@@ -213,9 +213,10 @@ async function withUploadRetry(send, onRetry, attempts = MAX_PART_ATTEMPTS, stop
 // where it is simply not applied.)
 const OPEN_READ_NOFOLLOW = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
 
-export async function* readFileChunks(path, chunkSize) {
+export async function* readFileChunks(path, chunkSize, assertOpenedSource) {
   const handle = await open(path, OPEN_READ_NOFOLLOW)
   try {
+    if (assertOpenedSource) assertOpenedSource(await handle.stat({ bigint: true }))
     const buffer = Buffer.allocUnsafe(chunkSize)
     for (;;) {
       // Fill up to chunkSize across as many reads as it takes, so every chunk
@@ -591,7 +592,7 @@ async function finalizeUpload({
 // Single-chunk file: one part (header || frame_0), SHA-1 + proof, PUT it at
 // the presigned URL, finalize. No b2FileId is sent -- the server HEADs the
 // stored object and derives the storage id itself.
-async function uploadDirect({ uploadBatch, apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage, directUpload, empty = false }) {
+async function uploadDirect({ uploadBatch, apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage, directUpload, assertSource, empty = false }) {
   if (session.nativeDirect === false && directUpload.requireNative) {
     throw new Error('Native direct upload is unavailable for this storage session.')
   }
@@ -638,6 +639,7 @@ async function uploadDirect({ uploadBatch, apiBaseUrl, accessToken, session, par
   // HEADs the object for the real version id. Forwarding the PUT's ETag instead
   // would be persisted verbatim into files.b2_file_id with no format check --
   // a bogus delete handle, permanently, which is worse than failing.
+  await assertSource()
   return timeUpload('finalize', () => finalizeUpload({
     uploadBatch,
     apiBaseUrl,
@@ -663,7 +665,7 @@ function resolveUploadConcurrency() {
   return DEFAULT_UPLOAD_CONCURRENCY
 }
 
-async function uploadMultipart({ uploadBatch, apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage }) {
+async function uploadMultipart({ uploadBatch, apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage, assertSource }) {
   if (!session.b2FileId) {
     throw new Error('Multipart upload session is missing its storage ID.')
   }
@@ -769,6 +771,7 @@ async function uploadMultipart({ uploadBatch, apiBaseUrl, accessToken, session, 
 
   const ciphertextHash = await getCiphertextHashFromParts(partSha1Array)
 
+  await assertSource()
   return finalizeUpload({
     uploadBatch,
     apiBaseUrl,
@@ -843,12 +846,37 @@ async function serverAcceptsEmptyFiles({ apiBaseUrl, accessToken }) {
   }
 }
 
+class UploadSourceChangedError extends Error {
+  constructor() {
+    super('The source file changed during upload. Retry when it stops changing.')
+  }
+}
+
+export async function uploadFile(options) {
+  try {
+    return await uploadFileAttempt(options)
+  } catch (error) {
+    if (!(error instanceof UploadSourceChangedError) || options.rowId || options.onPlaintextChunk) throw error
+    options.onRetry?.('The source file changed during upload; retrying with a fresh session')
+    return uploadFileAttempt(options)
+  }
+}
+
 // `onPlaintextChunk`, when given, is called with every plaintext chunk in file
 // order, from the same read that feeds encryption. The agent hashes those
 // chunks to record what was actually uploaded; hashing the file separately,
 // before or after, cannot see a change made and undone while it was being read.
 // Bulk push supplies the row ID from its checkpoint. Other callers get a fresh UUIDv7.
-export async function uploadFile({ uploadBatch, apiBaseUrl, accessToken, rootKey, name, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload = {}, rowId = newRowBoundId(), folderId = null, folderKey = null, thumbnail }) {
+async function uploadFileAttempt({ uploadBatch, apiBaseUrl, accessToken, rootKey, name, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload = {}, rowId = newRowBoundId(), folderId = null, folderKey = null, thumbnail }) {
+  const source = await lstat(path, { bigint: true })
+  if (!source.isFile() || source.size !== BigInt(size)) throw new UploadSourceChangedError()
+  const assertOpenedSource = (current) => {
+    if (!current.isFile() || current.dev !== source.dev || current.ino !== source.ino ||
+      current.size !== source.size || current.mtimeNs !== source.mtimeNs || current.ctimeNs !== source.ctimeNs) {
+      throw new UploadSourceChangedError()
+    }
+  }
+  const assertSource = async () => assertOpenedSource(await lstat(path, { bigint: true }))
   // Derived before anything is sent, so a vault whose identity cannot be
   // derived fails before a session (and a pending row) exists.
   const recipientPublicKey = await vaultMlKemPublicKey(rootKey)
@@ -885,7 +913,7 @@ export async function uploadFile({ uploadBatch, apiBaseUrl, accessToken, rootKey
         'The upload session returned an unexpected file ID. This ShieldFive server may be too old for this client.',
       )
     }
-    await sendUpload({ uploadBatch, apiBaseUrl, accessToken, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload, session, envelopeKey, recipientPublicKey, nameEncryptedV6 })
+    await sendUpload({ uploadBatch, apiBaseUrl, accessToken, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload, session, envelopeKey, recipientPublicKey, nameEncryptedV6, assertOpenedSource, assertSource })
   } catch (err) {
     if (err && typeof err === 'object') err.uploadRetriesExhausted = true
     if (err.storageFailure) onRetry?.(`${err.message}; cleaning up the upload session`)
@@ -900,13 +928,13 @@ export async function uploadFile({ uploadBatch, apiBaseUrl, accessToken, rootKey
   return { fileId: session.fileId }
 }
 
-async function sendUpload({ uploadBatch, apiBaseUrl, accessToken, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload, session, envelopeKey, recipientPublicKey, nameEncryptedV6 }) {
+async function sendUpload({ uploadBatch, apiBaseUrl, accessToken, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload, session, envelopeKey, recipientPublicKey, nameEncryptedV6, assertOpenedSource, assertSource }) {
   if (!session.proofKey) throw new Error('Upload session is missing its proof key.')
 
   // The server's v1 chunk size (5 MiB): each encrypted chunk is one storage part.
   const chunkSize = session.chunkSize ?? V1_CHUNK_SIZE
   async function* plaintextChunks() {
-    for await (const chunk of readFileChunks(path, chunkSize)) {
+    for await (const chunk of readFileChunks(path, chunkSize, assertOpenedSource)) {
       onPlaintextChunk?.(chunk)
       yield chunk
     }
@@ -925,12 +953,12 @@ async function sendUpload({ uploadBatch, apiBaseUrl, accessToken, path, size, on
     if (!session.uploadUrl) {
       throw new Error('Direct upload session is missing an upload URL.')
     }
-    await uploadDirect({ uploadBatch, apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage, directUpload, empty: size === 0 })
+    await uploadDirect({ uploadBatch, apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage, directUpload, assertSource, empty: size === 0 })
   } else if (session.uploadKind === 'large' || session.uploadKind === 's3-multipart') {
     if (session.uploadKind === 'large' && (!session.uploadUrl || !session.authToken)) {
       throw new Error('Multipart upload session is missing credentials.')
     }
-    await uploadMultipart({ uploadBatch, apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage })
+    await uploadMultipart({ uploadBatch, apiBaseUrl, accessToken, session, parts, nameEncryptedV6, onRetry, onPartUploaded, beforeStorage, assertSource })
   } else {
     throw new Error('The server selected an unsupported upload transport.')
   }
