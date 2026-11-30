@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.13
+
+- Create folders as files upload and keep importing into available folders if the vault reaches its folder limit.
+- Warn before importing more folders than the account has room for.
+
 ## 0.6.12
 
 - Give each completed upload a unique progress number when uploads run concurrently.

@@ -27,6 +27,7 @@ import { encryptNameV6 } from '@shieldfive/crypto/vault'
 
 import {
   EmptyFileUnsupportedError,
+  UploadSourceChangedError,
   isRetryableStatus,
   newRowBoundId,
   responseError,
@@ -229,10 +230,16 @@ export function isRunFatal(err) {
 }
 
 async function withRetry(fn, { onRetry = () => {}, attempts = MAX_FILE_ATTEMPTS } = {}) {
+  let sourceRetried = false
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await fn(attempt)
     } catch (err) {
+      if (err instanceof UploadSourceChangedError && attempt < attempts && !sourceRetried) {
+        sourceRetried = true
+        onRetry(err, attempt, 0)
+        continue
+      }
       if (attempt >= attempts || err?.finalizeOutcomeUnknown || err?.uploadRetriesExhausted || err?.storageFailure || !isTransient(err) || isRunFatal(err)) throw err
       const delay = retryDelayMs(attempt, err.retryAfterMs)
       onRetry(err, attempt, delay)
@@ -576,7 +583,7 @@ export async function runPush({
     return childNames.get(parentId).get(want) ?? null
   }
 
-  const ensure = async (rel, name, parent) => {
+  const ensure = async (rel, name, parent, { create = true } = {}) => {
     const recorded = rel === '' ? state.rootFolderId : state.folders[rel]
     const node = recorded ? byId.get(recorded) : null
     if (node && (node.parent_id ?? null) === (parent?.id ?? null)) {
@@ -606,6 +613,8 @@ export async function runPush({
         }
       }
     }
+    if (!create) return false
+    if (folderLimitError) throw folderLimitError
     const prepared = await prepareFolder({
       rootKeyB64,
       name: topMedia ? 'Media' : vaultName(name),
@@ -621,9 +630,11 @@ export async function runPush({
       )
     } catch (err) {
       const what = topMedia ? 'your Media folder' : `the folder "${rel || name}"`
-      const hint = err.serverCode === 'folderLimitReached' ? ` Run ${tidyHint(media, source)} to find and remove empty NAS folders (@eaDir, #recycle) an earlier push copied, then run this push again; it resumes.` : ''
+      const atLimit = err.serverCode === 'folderLimitReached' || (err.status === 409 && /maximum number of folders/i.test(err.message))
+      const hint = atLimit ? ` Upgrade if available, or free up folder space and rerun this push. Use ${tidyHint(media, source)} to find empty NAS folders from earlier pushes.` : ''
       const e = new Error(`could not create ${what} in your vault: ${hint ? 'your vault reached its folder limit.' : err.message}${hint}`)
-      Object.assign(e, { status: err.status, serverCode: err.serverCode, cause: err })
+      Object.assign(e, { status: err.status, serverCode: atLimit ? 'folderLimitReached' : err.serverCode, cause: err })
+      if (atLimit) folderLimitError = e
       throw e
     }
     folderIds.set(rel, made)
@@ -647,36 +658,56 @@ export async function runPush({
     return true
   }
 
-  // The folder ceiling depends on the plan (10,000 free, more on paid) and
-  // only the server knows it, so the server decides; the CLI does not guess.
-  // A vault this full likely holds empty NAS folders an older push copied.
-  if (byId.size >= 9_000) {
-    status(
-      `note: your vault has ${byId.size} folders. If an earlier push copied NAS folders (@eaDir, #recycle), ` +
-        `run ${tidyHint(media, source)} to find the empty ones.`,
-    )
-  }
-
-  progress(`Preparing ${scan.dirs.length + 1} vault folders…`)
-  const topCreated = await ensure('', basename(source), null)
-  if (media) status(topCreated ? 'created your Media folder; uploading into it' : 'uploading into Media')
-  else status(`${topCreated ? 'created' : 'resuming into'} vault folder "${vaultName(basename(source))}"`)
-  let foldersCreated = 0
-  let checkedFolders = 0
+  let folderLimitError = null
   let lastProgress = Date.now()
+  // Map reusable destinations for inventory without creating new folders.
+  await ensure('', basename(source), null, { create: false })
   for (const rel of scan.dirs) {
     if (signal?.aborted) break
     const cut = rel.lastIndexOf('/')
-    const parent = folderIds.get(cut === -1 ? '' : rel.slice(0, cut))
-    if (await ensure(rel, cut === -1 ? rel : rel.slice(cut + 1), parent)) foldersCreated += 1
-    checkedFolders++
-    if (progressEveryMs && Date.now() - lastProgress >= progressEveryMs) {
-      progress(`Prepared ${checkedFolders}/${scan.dirs.length} subfolders`)
-      lastProgress = Date.now()
-    }
+    const parent = folderIds.get(cut < 0 ? '' : rel.slice(0, cut))
+    if (!parent) continue
+    await ensure(rel, rel.slice(cut + 1), parent, { create: false })
+  }
+  const reusableFolders = folderIds.size
+  const needed = scan.dirs.length + 1 - reusableFolders
+  if (needed > 0) progress(`Checking vault capacity for ${needed} new folder${needed === 1 ? '' : 's'}…`)
+  const capacity = needed > 0
+    ? await apiJson(apiBaseUrl, accessToken, '/api/folders/capacity', { htmlAsMissing: true }).catch(() => null)
+    : null
+  if (capacity && needed > capacity.remaining) {
+    status(`Warning: this import needs ${needed} new folders. Your ${capacity.plan} plan allows ${capacity.limit} total and has room for ${capacity.remaining} more. Files in folders that fit will still upload.`)
   }
 
-  const summary = { notes, total: scan.files.length, uploaded: 0, alreadyThere: 0, failed: [], changed: [], skippedEmpty: [], bytesUploaded: 0, foldersCreated, stoppedBy: null, interrupted: false }
+  if (byId.size >= 9_000) {
+    status(`note: your vault has ${byId.size} folders. Use ${tidyHint(media, source)} to find empty NAS folders from earlier pushes.`)
+  }
+  const topCreated = await ensure('', basename(source), null)
+  if (media) status(topCreated ? 'created your Media folder; uploading into it' : 'uploading into Media')
+  else status(`${topCreated ? 'created' : 'resuming into'} vault folder "${vaultName(basename(source))}"`)
+
+  // Serialize path creation, keep successful destinations for other workers,
+  // and let workers upload while other destinations are created.
+  let folderWork = Promise.resolve()
+  const resolveFolder = (rel) => {
+    const existing = folderIds.get(rel)
+    if (existing) return Promise.resolve(existing)
+    const work = folderWork.then(async () => {
+      const ensurePath = async (path) => {
+        signal?.throwIfAborted()
+        if (folderIds.has(path)) return folderIds.get(path)
+        const cut = path.lastIndexOf('/')
+        const parent = path ? await ensurePath(cut < 0 ? '' : path.slice(0, cut)) : null
+        if (await ensure(path, path ? path.slice(cut + 1) : basename(source), parent) && path) summary.foldersCreated++
+        return folderIds.get(path)
+      }
+      return ensurePath(rel)
+    })
+    folderWork = work.catch(() => {})
+    return work
+  }
+
+  const summary = { notes, total: scan.files.length, uploaded: 0, alreadyThere: 0, failed: [], changed: [], skippedEmpty: [], bytesUploaded: 0, foldersCreated: 0, stoppedBy: null, interrupted: false }
   const interrupted = () => ({ ...summary, interrupted: true, notStarted: summary.total - summary.alreadyThere })
   if (signal?.aborted) return interrupted()
 
@@ -700,15 +731,15 @@ export async function runPush({
     const target = folderIds.get(f.dir)
     const row = inventory?.rows?.get(done?.fileId)
     const nameHash = inventory?.rows ? hashMetadataV4(vaultName(f.name).toLowerCase(), rootKeyB64) : null
-    const matches = row?.folder_id === target.id &&
+    const matches = target && row?.folder_id === target.id &&
       (row.name_hash == null || row.name_hash === nameHash) &&
       (row.size_declared == null || Number(row.size_declared) === f.size)
-    if (done?.signature === signatureOf(f) && (!inventory?.rows || matches)) {
+    if (target && done?.signature === signatureOf(f) && (!inventory?.rows || matches)) {
       if (inventory?.rows) validated.add(f.rel)
       summary.alreadyThere += 1
       continue
     }
-    if (inventory?.rows) {
+    if (target && inventory?.rows) {
       const hit = inventory.names.get(`${target.id}:${nameHash}:${f.size}`)
       if (hit && hit !== done?.fileId) {
         state.files[f.rel] = { signature: signatureOf(f), fileId: hit }
@@ -864,18 +895,34 @@ export async function runPush({
       progress(`failed ${f.rel}: file disappeared or is no longer a regular file`)
       return
     }
-    const entry = { ...f, size: before.size, mtimeMs: before.mtimeMs }
-    const folder = folderIds.get(f.dir)
+    let entry = { ...f, size: before.size, mtimeMs: before.mtimeMs }
+    let folder
+    try {
+      folder = await resolveFolder(f.dir)
+    } catch (err) {
+      if (err.serverCode !== 'folderLimitReached') throw err
+      summary.failed.push({ rel: f.rel, message: err.message })
+      return
+    }
     const kind = thumbnails ? mediaKindOf(f.name) : null
-    // Made once per file, before any retry; a failure just means no preview.
-    const thumbnail = kind && support[kind]
-      ? await makeThumbnailFn({ path: f.path, name: f.name, size: entry.size }).catch(() => null)
+    const makePreview = () => kind && support[kind]
+      ? makeThumbnailFn({ path: f.path, name: f.name, size: entry.size }).catch(() => null)
       : null
+    let thumbnail = await makePreview()
+    let refreshSource = false
     if (kind && !thumbnail) notePreviewSkipped()
     let progressed = 0
     try {
       await withRetry(
         async () => {
+          if (refreshSource) {
+            signal?.throwIfAborted()
+            const current = await lstat(f.path)
+            if (!current.isFile()) throw new UploadSourceChangedError()
+            entry = { ...f, size: current.size, mtimeMs: current.mtimeMs }
+            thumbnail = await makePreview()
+            refreshSource = false
+          }
           const fileId = newRowBoundId()
           state.pending[f.rel] = { fileId, signature: signatureOf(entry) }
           await save()
@@ -918,7 +965,7 @@ export async function runPush({
             }
           }
           inFlightBytes -= progressed
-          if (inventory?.totals) {
+          if (inventory?.totals && inventory.batchOf.has(folder.id)) {
             addInventoryRow(inventory.totals[inventory.batchOf.get(folder.id)], {
               id: fileId, folder_id: folder.id, size_declared: entry.size,
               name_hash: hashMetadataV4(vaultName(f.name).toLowerCase(), rootKeyB64),
@@ -931,8 +978,11 @@ export async function runPush({
           await save()
         },
         {
-          onRetry: (e, _attempt, d) =>
-            status(`${f.rel}: ${e.message.slice(0, 200)}; retrying in ${Math.round(d / 1000)} s`),
+          onRetry: (e, _attempt, d) => {
+            refreshSource = e instanceof UploadSourceChangedError
+            if (refreshSource) status(`${f.rel}: the source changed; retrying with a fresh upload session`)
+            else status(`${f.rel}: ${e.message.slice(0, 200)}; retrying in ${Math.round(d / 1000)} s`)
+          },
         },
       )
     } catch (err) {
@@ -996,6 +1046,21 @@ export async function runPush({
     }
   } finally {
     if (timer) clearInterval(timer)
+  }
+  // Preserve empty source directories after files have had the available
+  // capacity. A full vault may still have accepted files in existing folders.
+  if (!stopping() && !folderLimitError) {
+    try {
+      await resolveFolder('')
+      for (const rel of scan.dirs) await resolveFolder(rel)
+    } catch (err) {
+      if (err.serverCode !== 'folderLimitReached' && !signal?.aborted) throw err
+    }
+  }
+  if (folderLimitError) {
+    const skipped = summary.failed.filter(item => item.message === folderLimitError.message).length
+    status(`Folder limit reached. Uploaded ${summary.uploaded} file${summary.uploaded === 1 ? '' : 's'} and skipped ${skipped} that needed new folders. ${folderLimitError.message}`)
+    summary.stoppedBy ??= folderLimitError
   }
   summary.interrupted = Boolean(signal?.aborted)
   summary.notStarted = todo.length - next

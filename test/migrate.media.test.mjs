@@ -32,6 +32,7 @@ function stubServer({ mediaLookupFails = false, limit = 10_000 } = {}) {
       for (const n of nodes) (n.parent_id ? byId.get(n.parent_id).children : roots).push(n)
       return json({ tree: roots })
     }
+    if (path === '/api/folders/capacity') return json({ plan: limit > 20_000 ? 'paid' : 'free', limit, remaining: Math.max(0, limit - folders.size) })
     if (path === '/api/folders/create') {
       calls.create += 1
       if (body.isMedia && !body.parentFolderId) {
@@ -143,15 +144,21 @@ test('a paid vault already past 10,000 folders pushes: the server, not the CLI, 
   assert.ok(notes.some((m) => m.includes('sf tidy --media --dry-run')))
 })
 
-test('a server folder-limit 409 is reported plainly, not as POST /api/folders/create', async () => {
+test('a folder-limit refusal still uploads files in available folders', async () => {
   server = stubServer({ limit: 1 })
   const src = await nasTree()
-  await assert.rejects(push(src, { uploadFn: uploader([]) }), (e) => {
-    assert.match(e.message, /could not create the folder "2024" in your vault: .*folder limit/)
-    assert.match(e.message, /sf tidy --media --dry-run/)
-    assert.doesNotMatch(e.message, /HTTP 409|\/api\//)
-    return true
-  })
+  const up = []
+  const notes = []
+  const result = await push(src, { uploadFn: uploader(up), status: note => notes.push(note) })
+  assert.deepEqual(up.map(file => file.name), ['top.jpg'])
+  assert.equal(result.uploaded, 1)
+  assert.equal(result.failed.length, 2)
+  assert.equal(result.stoppedBy.serverCode, 'folderLimitReached')
+  assert.match(result.stoppedBy.message, /could not create the folder "2024" in your vault: .*folder limit/)
+  assert.match(result.stoppedBy.message, /sf tidy --media --dry-run/)
+  assert.doesNotMatch(result.stoppedBy.message, /HTTP 409|\/api\//)
+  assert.ok(notes.some(note => note.includes('Warning: this import needs 3 new folders')))
+  assert.ok(notes.some(note => note.includes('Uploaded 1 file and skipped 2')))
 })
 
 test('a push with no local record skips files already in the vault (same name and size)', async () => {

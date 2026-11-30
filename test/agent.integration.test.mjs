@@ -124,7 +124,7 @@ test('the agent runs as a separate process; status, verify and logout reach it',
     const preparing = new Promise((resolve) => {
       push.stderr.on('data', (chunk) => {
         output += chunk
-        if (output.includes('Preparing 1 vault folders')) resolve()
+        if (output.includes('Checking vault capacity for 1 new folder')) resolve()
       })
     })
     await Promise.race([preparing, finished.then(() => assert.fail('push exited before directory progress'))])
