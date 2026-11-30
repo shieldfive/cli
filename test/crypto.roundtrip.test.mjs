@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import { webcrypto } from 'node:crypto'
 import { test } from 'node:test'
+import { encryptBlob } from '@shieldfive/crypto/pq-hybrid-v1'
 
 import {
   decryptFileFromVault,
@@ -37,6 +38,21 @@ test('encrypt -> decrypt round-trip (suite 0x03, PQ-hybrid) in Node', async () =
   )
   assert.deepEqual(decrypted, plaintext, 'round-trip must recover the plaintext')
 })
+
+for (const chunkSize of [1 << 20, 5 << 20]) {
+  test(`CLI reads suite 0x03 at ${chunkSize} bytes per frame`, async () => {
+    const identity = await deriveVaultIdentity(webcrypto.getRandomValues(new Uint8Array(32)))
+    const csk = webcrypto.getRandomValues(new Uint8Array(32))
+    const plaintext = new Uint8Array(chunkSize + 1).fill(37)
+    const encrypted = await encryptBlob({
+      blob: new Blob([plaintext]),
+      recipientPublicKey: identity.mlKemPublicKey,
+      envelopeKey: csk,
+      chunkSize,
+    })
+    assert.deepEqual(await decryptFileFromVault(encrypted.blob, csk, identity.mlKemSecretKey), plaintext)
+  })
+}
 
 test('a wrong content key fails to decrypt (tamper resistance)', async () => {
   const rootKey = webcrypto.getRandomValues(new Uint8Array(32))
