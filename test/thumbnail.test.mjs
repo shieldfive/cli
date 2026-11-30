@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { webcrypto } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, test } from 'node:test'
@@ -273,7 +273,7 @@ test('uploadFile without an explicit thumbnail makes one (sync, agent); SF_NO_TH
     bodies.push(JSON.parse(init.body))
     return new Response(JSON.stringify({ error: 'stop here' }), { status: 400 })
   }
-  const args = { apiBaseUrl: 'https://x.test', accessToken: 't', rootKey, name: 'p.jpg', path, size: 10 }
+  const args = { apiBaseUrl: 'https://x.test', accessToken: 't', rootKey, name: 'p.jpg', path, size: (await stat(path)).size }
   await assert.rejects(uploadFile(args))
   assert.ok(bodies[0].thumbnail_ciphertext_b64)
   process.env.SF_NO_THUMBNAILS = '1'

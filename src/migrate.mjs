@@ -27,6 +27,7 @@ import { encryptNameV6 } from '@shieldfive/crypto/vault'
 
 import {
   EmptyFileUnsupportedError,
+  UploadSourceChangedError,
   isRetryableStatus,
   newRowBoundId,
   responseError,
@@ -229,10 +230,16 @@ export function isRunFatal(err) {
 }
 
 async function withRetry(fn, { onRetry = () => {}, attempts = MAX_FILE_ATTEMPTS } = {}) {
+  let sourceRetried = false
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await fn(attempt)
     } catch (err) {
+      if (err instanceof UploadSourceChangedError && attempt < attempts && !sourceRetried) {
+        sourceRetried = true
+        onRetry(err, attempt, 0)
+        continue
+      }
       if (attempt >= attempts || err?.finalizeOutcomeUnknown || err?.uploadRetriesExhausted || err?.storageFailure || !isTransient(err) || isRunFatal(err)) throw err
       const delay = retryDelayMs(attempt, err.retryAfterMs)
       onRetry(err, attempt, delay)
@@ -864,18 +871,27 @@ export async function runPush({
       progress(`failed ${f.rel}: file disappeared or is no longer a regular file`)
       return
     }
-    const entry = { ...f, size: before.size, mtimeMs: before.mtimeMs }
+    let entry = { ...f, size: before.size, mtimeMs: before.mtimeMs }
     const folder = folderIds.get(f.dir)
     const kind = thumbnails ? mediaKindOf(f.name) : null
-    // Made once per file, before any retry; a failure just means no preview.
-    const thumbnail = kind && support[kind]
-      ? await makeThumbnailFn({ path: f.path, name: f.name, size: entry.size }).catch(() => null)
+    const makePreview = () => kind && support[kind]
+      ? makeThumbnailFn({ path: f.path, name: f.name, size: entry.size }).catch(() => null)
       : null
+    let thumbnail = await makePreview()
+    let refreshSource = false
     if (kind && !thumbnail) notePreviewSkipped()
     let progressed = 0
     try {
       await withRetry(
         async () => {
+          if (refreshSource) {
+            signal?.throwIfAborted()
+            const current = await lstat(f.path)
+            if (!current.isFile()) throw new UploadSourceChangedError()
+            entry = { ...f, size: current.size, mtimeMs: current.mtimeMs }
+            thumbnail = await makePreview()
+            refreshSource = false
+          }
           const fileId = newRowBoundId()
           state.pending[f.rel] = { fileId, signature: signatureOf(entry) }
           await save()
@@ -931,8 +947,11 @@ export async function runPush({
           await save()
         },
         {
-          onRetry: (e, _attempt, d) =>
-            status(`${f.rel}: ${e.message.slice(0, 200)}; retrying in ${Math.round(d / 1000)} s`),
+          onRetry: (e, _attempt, d) => {
+            refreshSource = e instanceof UploadSourceChangedError
+            if (refreshSource) status(`${f.rel}: the source changed; retrying with a fresh upload session`)
+            else status(`${f.rel}: ${e.message.slice(0, 200)}; retrying in ${Math.round(d / 1000)} s`)
+          },
         },
       )
     } catch (err) {

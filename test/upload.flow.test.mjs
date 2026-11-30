@@ -716,3 +716,37 @@ test('upload backoff uses full jitter with a 1 to 32 second exponential ceiling'
   )
   assert.equal(retryDelayMs(6, 60_000), 60_000)
 })
+
+test('push discards and retries a file edited at the same size before finalize', async (t) => {
+  const created = [], discarded = [], finalized = []
+  await withTempFile(Buffer.from('first!'), async (path) => {
+    t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+      switch (new URL(url).pathname) {
+        case '/api/files/create-upload-session': {
+          const { clientUploadId } = JSON.parse(init.body)
+          created.push(clientUploadId)
+          return jsonResponse(200, { uploadKind: 'direct', fileId: clientUploadId, uploadUrl: 'https://b2.test/direct', proofKey: PROOF_KEY })
+        }
+        case '/direct':
+          if (created.length === 1) await writeFile(path, 'second')
+          return jsonResponse(200, {})
+        case '/api/files/delete':
+          discarded.push(...JSON.parse(init.body).ids)
+          return jsonResponse(200, {})
+        case '/api/files/complete-upload':
+          finalized.push(JSON.parse(init.body).fileId)
+          return jsonResponse(200, { ok: true })
+        default:
+          throw new Error('Unexpected request')
+      }
+    })
+    const result = await uploadFile({
+      apiBaseUrl: API, accessToken: 'token', rootKey: new Uint8Array(32).fill(1),
+      name: 'secret.bin', path, size: 6, thumbnail: null,
+    })
+    assert.equal(created.length, 2)
+    assert.deepEqual(discarded, created.slice(0, 1))
+    assert.deepEqual(finalized, [created[1]])
+    assert.equal(result.fileId, created[1])
+  })
+})
