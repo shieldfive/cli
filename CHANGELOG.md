@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.14 - 2026-11-30
+
+### Fixed
+- Uploads work on Node.js 26. Its built-in fetch rejected the storage connection settings (UND_ERR_INVALID_ARG); storage requests now use the CLI's own HTTP client. CI now runs on Node 20, 22 and 26.
+
 ## 0.6.13
 
 - Create folders as files upload and keep importing into available folders if the vault reaches its folder limit.
