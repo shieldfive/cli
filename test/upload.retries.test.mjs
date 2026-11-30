@@ -13,6 +13,9 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fetch as undiciFetch } from 'undici'
+
+const builtinFetch = globalThis.fetch
 import { setTimeout as delay } from 'node:timers/promises'
 import { runDoctor } from '../src/doctor.mjs'
 import { runPush } from '../src/migrate.mjs'
@@ -148,7 +151,7 @@ function connectPodToTestServer(t, server) {
   const fetch = globalThis.fetch
   t.mock.method(globalThis, 'fetch', (url, init) => {
     const target = new URL(url)
-    return fetch(target.origin === POD ? new URL(target.pathname, server.base) : url, init)
+    return (init?.dispatcher ? undiciFetch : fetch)(target.origin === POD ? new URL(target.pathname, server.base) : url, init)
   })
 }
 
@@ -436,7 +439,7 @@ test('reuses a worker target until the pod rejects it, then rotates credentials'
         status: 503, headers: { 'Retry-After': '0' },
       }))
     }
-    return cachedFetch(url, init)
+    return (cachedFetch === builtinFetch && init?.dispatcher ? undiciFetch : cachedFetch)(url, init)
   })
   const third = await send()
   assert.equal(congestion, 1)
