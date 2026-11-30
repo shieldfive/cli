@@ -670,8 +670,11 @@ export async function runPush({
     await ensure(rel, rel.slice(cut + 1), parent, { create: false })
   }
   const reusableFolders = folderIds.size
-  const capacity = await apiJson(apiBaseUrl, accessToken, '/api/folders/capacity', { htmlAsMissing: true }).catch(() => null)
   const needed = scan.dirs.length + 1 - reusableFolders
+  if (needed > 0) progress(`Checking vault capacity for ${needed} new folder${needed === 1 ? '' : 's'}…`)
+  const capacity = needed > 0
+    ? await apiJson(apiBaseUrl, accessToken, '/api/folders/capacity', { htmlAsMissing: true }).catch(() => null)
+    : null
   if (capacity && needed > capacity.remaining) {
     status(`Warning: this import needs ${needed} new folders. Your ${capacity.plan} plan allows ${capacity.limit} total and has room for ${capacity.remaining} more. Files in folders that fit will still upload.`)
   }
@@ -1056,7 +1059,7 @@ export async function runPush({
   }
   if (folderLimitError) {
     const skipped = summary.failed.filter(item => item.message === folderLimitError.message).length
-    status(`Folder limit reached. Uploaded ${summary.uploaded} files and skipped ${skipped} that needed new folders. ${folderLimitError.message}`)
+    status(`Folder limit reached. Uploaded ${summary.uploaded} file${summary.uploaded === 1 ? '' : 's'} and skipped ${skipped} that needed new folders. ${folderLimitError.message}`)
     summary.stoppedBy ??= folderLimitError
   }
   summary.interrupted = Boolean(signal?.aborted)

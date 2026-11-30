@@ -158,7 +158,7 @@ test('a folder-limit refusal still uploads files in available folders', async ()
   assert.match(result.stoppedBy.message, /sf tidy --media --dry-run/)
   assert.doesNotMatch(result.stoppedBy.message, /HTTP 409|\/api\//)
   assert.ok(notes.some(note => note.includes('Warning: this import needs 3 new folders')))
-  assert.ok(notes.some(note => note.includes('Uploaded 1 files and skipped 2')))
+  assert.ok(notes.some(note => note.includes('Uploaded 1 file and skipped 2')))
 })
 
 test('a push with no local record skips files already in the vault (same name and size)', async () => {
