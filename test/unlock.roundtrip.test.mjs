@@ -3,7 +3,7 @@
 // proves the offline crypto without a backend.)
 
 import assert from 'node:assert/strict'
-import { webcrypto } from 'node:crypto'
+import { pbkdf2Sync, webcrypto } from 'node:crypto'
 import { test } from 'node:test'
 
 import { deriveMasterSecret } from '@shieldfive/crypto/kdf/argon2id'
@@ -77,4 +77,30 @@ test('a vault wrapped under the untrimmed password still unlocks (fallback)', as
   const rootKey = webcrypto.getRandomValues(new Uint8Array(32))
   const vaultKey = await wrapRootKeyUnderPassword({ password: ' spaced pw ', preset: 'moderate', rootKey })
   assert.deepEqual(await unlockRootKey({ password: ' spaced pw ', vaultKey }), rootKey)
+})
+
+test('CLI vault unlock pauses uploads when the stored post-quantum key mismatches', async (t) => {
+  const rootKey = webcrypto.getRandomValues(new Uint8Array(32))
+  const password = 'test vault password'
+  const salt = Buffer.alloc(16, 1)
+  const iv = Buffer.alloc(12, 2)
+  const userKey = await subtle.importKey('raw', pbkdf2Sync(password, salt, 1, 32, 'sha256'), 'AES-GCM', false, ['encrypt'])
+  const wrapped = await subtle.encrypt({ name: 'AES-GCM', iv }, userKey, rootKey)
+  const vaultKey = {
+    rkWrappedByUk: b64(wrapped),
+    ukKdf: 'pbkdf2-sha256',
+    ukIterations: 1,
+    ukSalt: b64(salt),
+    ukIv: b64(iv),
+  }
+  const { fetchAndUnlockVault } = await import('../src/vault.mjs')
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    ...vaultKey,
+    mlKemPublicKey: Buffer.alloc(1568, 1).toString('base64'),
+  }))
+  await assert.rejects(
+    fetchAndUnlockVault({ apiBaseUrl: 'https://example.com', accessToken: 'test', password }),
+    /Upload paused.*post-quantum key does not match/,
+  )
+  assert.equal(fetchMock.mock.callCount(), 1)
 })
