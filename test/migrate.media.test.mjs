@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, test } from 'node:test'
+import { fetch as undiciFetch } from 'undici'
 
 import { runPush, scanTree } from '../src/migrate.mjs'
 
@@ -213,7 +214,7 @@ test('Media push reports totals and resolves a pending finalize on resume', asyn
 
   const fetch = globalThis.fetch
   globalThis.fetch = (url, init) => {
-    if (new URL(url).pathname !== '/api/mobile/media/verify') return fetch(url, init)
+    if (new URL(url).pathname !== '/api/mobile/media/verify') return (init?.dispatcher ? undiciFetch : fetch)(url, init)
     assert.deepEqual(JSON.parse(init.body).fileIds, [pendingId])
     return Promise.resolve(Response.json({ verified: [pendingId] }))
   }

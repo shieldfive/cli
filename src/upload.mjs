@@ -15,7 +15,7 @@ import { constants as fsConstants } from 'node:fs'
 import { lstat, open } from 'node:fs/promises'
 import { createHash, webcrypto } from 'node:crypto'
 
-import { Agent } from 'undici'
+import { Agent, fetch as undiciFetch } from 'undici'
 import { encryptNameV6 } from '@shieldfive/crypto/vault'
 import { makeThumbnail, thumbnailFields } from './thumbnail.mjs'
 import { MAX_RETRY_DELAY_MS, STORAGE_REQUEST_TIMEOUT_MS, networkRequest, readJson, resolveToken } from './network.mjs'
@@ -393,11 +393,20 @@ const storageDispatcher = new Agent({
     : { autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 250 },
 })
 
+// The storage dispatcher is an Agent from our bundled undici. Node's built-in
+// fetch may ship a different undici major (Node 26 bundles undici 8), which
+// rejects a foreign Agent with UND_ERR_INVALID_ARG. Send storage requests with
+// the fetch from the same undici package, unless fetch was replaced (tests).
+const builtinFetch = globalThis.fetch
+function storageFetch(url, init) {
+  return globalThis.fetch === builtinFetch ? undiciFetch(url, init) : globalThis.fetch(url, init)
+}
+
 async function sendStorage(url, init, operation) {
   const host = new URL(url).host
   let res
   try {
-    res = await networkRequest(url, { ...init, redirect: 'error', dispatcher: storageDispatcher }, operation, STORAGE_REQUEST_TIMEOUT_MS)
+    res = await networkRequest(url, { ...init, redirect: 'error', dispatcher: storageDispatcher }, operation, STORAGE_REQUEST_TIMEOUT_MS, storageFetch)
   } catch (err) {
     err.storageFailure = true
     err.message = `${operation} failed (${err.networkCode}) at ${storageHost(host)}`

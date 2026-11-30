@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, test } from 'node:test'
+import { fetch as undiciFetch } from 'undici'
 
 import { decryptName, parseNameEnvelope } from '@shieldfive/crypto/vault'
 
@@ -389,7 +390,7 @@ test('batched inventory paginates once, resumes with one summary, and invalidate
   let summaries = 0
   let pages = 0
   globalThis.fetch = async (url, init) => {
-    if (new URL(url).pathname !== '/api/files/push-inventory') return fetch(url, init)
+    if (new URL(url).pathname !== '/api/files/push-inventory') return (init?.dispatcher ? undiciFetch : fetch)(url, init)
     const { folderIds, summary, after } = JSON.parse(init.body)
     const rows = remote.filter(({ folder_id }) => folderIds.includes(folder_id))
     if (summary) {
