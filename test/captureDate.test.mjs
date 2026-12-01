@@ -26,3 +26,20 @@ test('JPEG EXIF capture date takes priority over file mtime', async () => {
   })
   assert.equal(takenAt, Date.parse('2019-03-03T01:02:03Z'))
 })
+
+test('QuickTime movie creation date takes priority over file mtime', async () => {
+  const captured = Date.parse('2019-03-03T01:02:03Z')
+  const bytes = Buffer.alloc(40)
+  bytes.writeUInt32BE(12, 0)
+  bytes.write('mdat', 4)
+  bytes.writeUInt32BE(28, 12)
+  bytes.write('moov', 16)
+  bytes.writeUInt32BE(20, 20)
+  bytes.write('mvhd', 24)
+  bytes.writeUInt32BE(captured / 1000 + 2_082_844_800, 32)
+  const takenAt = await captureDate({
+    name: 'clip.mov', size: bytes.length, modified: Date.parse('2026-01-01T00:00:00Z'),
+    read: (offset, length) => bytes.subarray(offset, offset + length),
+  })
+  assert.equal(takenAt, captured)
+})

@@ -48,7 +48,7 @@ async function movieDate(totalBytes, read) {
           : version === 1 && data.byteLength >= 12
             ? data.getUint32(4) * 0x1_0000_0000 + data.getUint32(8)
             : 0
-      return plausibleTakenAtMs((seconds - QUICKTIME_EPOCH_SECONDS) * 1000)
+      return plausibleDate((seconds - QUICKTIME_EPOCH_SECONDS) * 1000)
     }
     offset += size
   }
