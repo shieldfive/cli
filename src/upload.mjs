@@ -17,6 +17,7 @@ import { createHash, webcrypto } from 'node:crypto'
 
 import { Agent, fetch as undiciFetch } from 'undici'
 import { encryptNameV6 } from '@shieldfive/crypto/vault'
+import { captureDate, encryptCaptureDate, isCaptureMedia } from './captureDate.mjs'
 import { makeThumbnail, thumbnailFields } from './thumbnail.mjs'
 import { MAX_RETRY_DELAY_MS, STORAGE_REQUEST_TIMEOUT_MS, networkRequest, readJson, resolveToken } from './network.mjs'
 
@@ -271,6 +272,7 @@ export async function createUploadSession({
   folderId = null,
   folderKey = null,
   thumbnail = null,
+  takenAt = null,
 }) {
   const rootKeyB64 = bytesToBase64(rootKey)
   // The parent's key: the root key at the vault root, else the folder's own
@@ -291,10 +293,12 @@ export async function createUploadSession({
   // Optional preview (JPEG bytes from thumbnail.mjs), encrypted under this
   // file's content key exactly as the web uploader does. Only ciphertext leaves.
   let thumb = null
-  if (thumbnail?.length) {
+  let encMeta
+  if (thumbnail?.length || takenAt !== null) {
     const cskBytes = base64ToBytes(csk)
     try {
-      thumb = thumbnailFields(thumbnail, cskBytes)
+      if (thumbnail?.length) thumb = thumbnailFields(thumbnail, cskBytes)
+      encMeta = encryptCaptureDate(takenAt, cskBytes, rowId)
     } finally {
       cskBytes.fill(0)
     }
@@ -314,6 +318,7 @@ export async function createUploadSession({
     sizeBytes: size,
     folderId,
     contentType: 'application/octet-stream',
+    enc_meta: encMeta,
     thumbnail_ciphertext_b64: thumb?.thumbnail_ciphertext_b64 ?? null,
     thumbnail_nonce_prefix: thumb?.thumbnail_nonce_prefix ?? null,
   })
@@ -897,6 +902,24 @@ async function uploadFileAttempt({ uploadBatch, apiBaseUrl, accessToken, rootKey
   if (thumbnail === undefined) {
     thumbnail = process.env.SF_NO_THUMBNAILS === '1' ? null : await makeThumbnail({ path, name, size })
   }
+  let takenAt = null
+  if (isCaptureMedia(name)) {
+    const handle = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0))
+    try {
+      assertOpenedSource(await handle.stat({ bigint: true }))
+      takenAt = await captureDate({
+        name, size, modified: Number(source.mtimeNs) / 1e6,
+        async read(offset, length) {
+          const bytes = Buffer.alloc(length)
+          const { bytesRead } = await handle.read(bytes, 0, length, offset)
+          return bytes.subarray(0, bytesRead)
+        },
+      })
+      assertOpenedSource(await handle.stat({ bigint: true }))
+    } finally {
+      await handle.close()
+    }
+  }
   const { session, csk, nameEncryptedV6 } = await timeUpload('session_create', () => createUploadSession({
     uploadBatch,
     apiBaseUrl,
@@ -909,6 +932,7 @@ async function uploadFileAttempt({ uploadBatch, apiBaseUrl, accessToken, rootKey
     folderId,
     folderKey,
     thumbnail,
+    takenAt,
   }))
   // From here on a pending row exists. Any failure before finalize answers
   // cancels it (see cancelUploadSession).
