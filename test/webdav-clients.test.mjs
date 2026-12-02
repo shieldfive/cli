@@ -76,3 +76,40 @@ test('litmus WebDAV suites', {
   })
   t.diagnostic(stdout + stderr)
 })
+
+test('Windows WebClient maps, writes, reads, and removes a native DAV drive', {
+  skip: process.platform !== 'win32' || !process.env.SF_TEST_WEBDAV_WEBCLIENT,
+  timeout: 120_000,
+}, async (t) => {
+  const f = await fixture()
+  t.after(() => f.stop())
+  const { port } = new URL(f.url)
+  assert.match(port, /^\d+$/)
+  const target = `\\\\127.0.0.1@${port}\\DavWWWRoot`
+  const name = 'native-proof.txt'
+  const contents = 'Windows WebClient proof'
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $drive = 'W:'
+    if (Test-Path "$drive\\") { throw "$drive is already allocated" }
+    $target = '${target}'
+    & net.exe use $drive $target "/user:$env:SF_DAV_USER" $env:SF_DAV_PASSWORD /persistent:no
+    if ($LASTEXITCODE) { throw "net use failed with exit $LASTEXITCODE" }
+    try {
+      [IO.File]::WriteAllText("$drive\\${name}", '${contents}')
+      if ([IO.File]::ReadAllText("$drive\\${name}") -ne '${contents}') { throw 'Readback mismatch' }
+      (Get-Item "$drive\\${name}").Length
+    } finally {
+      & net.exe use $drive /delete /y
+    }
+  `
+  await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    timeout: 85_000,
+    env: { ...process.env, SF_DAV_USER: f.username, SF_DAV_PASSWORD: f.password },
+  }).catch((error) => {
+    throw new Error([error.stdout, error.stderr].filter(Boolean).join('\n').replaceAll(f.password, '[redacted]'))
+  })
+  const response = await f.request('/' + name, 'GET')
+  assert.equal(response.status, 200)
+  assert.equal(await response.text(), contents)
+})

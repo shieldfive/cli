@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { _internals } from '../migrate.mjs'
 import { resolveToken } from '../network.mjs'
 import { decryptStoredName } from '../thumbnailBackfill.mjs'
-import { newRowBoundId, uploadStream } from '../upload.mjs'
+import { createUploadBatch, newRowBoundId, uploadStream } from '../upload.mjs'
 import { base64ToBytes, bytesToBase64, generateRandomKeyB64, hashMetadataV4, unwrapKeyB64, wrapKeyB64 } from '../uploadCrypto.mjs'
 import { DavError, openBody, rechunk } from './content.mjs'
 
@@ -27,6 +27,7 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
   // Avoid retaining a second encoded copy of the root key over the bridge lifetime.
   const keyOf = (folder) => folder.key ?? bytesToBase64(rootKey)
   const root = { id: null, folder: true, name: '' }
+  const uploadBatch = createUploadBatch(apiBaseUrl, accessToken)
   const caches = new Map()
   const pending = new Map()
   const authorized = new Map()
@@ -283,7 +284,7 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
     const uploadKey = Buffer.from(rootKey)
     try {
       const { fileId, ...row } = await uploadStream({
-        apiBaseUrl, accessToken, rootKey: uploadKey, name, size,
+        uploadBatch, apiBaseUrl, accessToken, rootKey: uploadKey, name, size,
         folderId: parent.id, folderKey: parentKey,
         assertSource: check, beforeSession: check, beforeStorage: check, takenAt: null,
         async *chunks(chunkSize) {

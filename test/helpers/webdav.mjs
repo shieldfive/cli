@@ -13,7 +13,7 @@ import { createVault } from '../../src/webdav/vault.mjs'
 
 const CHUNK = 5 * 1024 * 1024
 
-export async function fixture({ readOnly = false, pageSize = 100, beforeSession, beforeMove, separateProcess = false } = {}) {
+export async function fixture({ readOnly = false, pageSize = 100, beforeSession, beforeMove, batch = false, separateProcess = false } = {}) {
   const rootKey = randomBytes(32)
   const files = new Map()
   const folders = new Map()
@@ -62,25 +62,42 @@ export async function fixture({ readOnly = false, pageSize = 100, beforeSession,
     }
     if (endpoint === '/api/files/upload-capabilities') return json({ emptyCipherV3: true })
     if (endpoint === '/api/files/create-upload-session') {
-      await beforeSession?.(payload)
-      const fileId = payload.clientUploadId
-      const multipart = payload.sizeBytes > CHUNK
-      files.set(fileId, {
-        ...row(files, payload.folderId, fileId, payload), parts: new Map(), size_declared: payload.sizeBytes,
-      })
-      return json({
-        fileId, uploadKind: multipart ? 's3-multipart' : 'direct', proofKey: '11'.repeat(32),
-        b2FileId: 'staged-id', uploadUrl: apiBaseUrl + '/storage/' + fileId + '/1',
-      })
+      async function create(item) {
+        await beforeSession?.(item)
+        const fileId = item.clientUploadId
+        const multipart = item.sizeBytes > CHUNK
+        files.set(fileId, {
+          ...row(files, item.folderId, fileId, item), parts: new Map(), size_declared: item.sizeBytes,
+        })
+        return {
+          fileId, uploadKind: multipart ? 's3-multipart' : 'direct', proofKey: '11'.repeat(32),
+          b2FileId: 'staged-id', uploadUrl: apiBaseUrl + '/storage/' + fileId + '/1',
+        }
+      }
+      if (batch) {
+        res.setHeader('X-ShieldFive-Upload-Batch-Max', '10')
+        if (payload.items) {
+          const results = []
+          for (const item of payload.items) results.push({ status: 200, body: await create(item) })
+          return json({ results })
+        }
+      }
+      return json(await create(payload))
     }
     if (endpoint === '/api/files/upload-part-url') {
       return json({ uploadKind: payload.kind, uploadUrl: apiBaseUrl + '/storage/' + payload.fileId + '/' + payload.partNumber })
     }
     if (endpoint === '/api/files/complete-upload') {
-      const f = files.get(payload.fileId)
-      f.ciphertext = Buffer.concat([...f.parts.keys()].sort((a, b) => a - b).map((part) => f.parts.get(part)))
-      f.parts.clear()
-      return json({ fileId: f.id })
+      function complete(item) {
+        const f = files.get(item.fileId)
+        f.ciphertext = Buffer.concat([...f.parts.keys()].sort((a, b) => a - b).map((part) => f.parts.get(part)))
+        f.parts.clear()
+        return { fileId: f.id }
+      }
+      if (batch && payload.items) {
+        return json({ results: payload.items.map((item) => ({ status: 200, ok: true, ...complete(item) })) })
+      }
+      return json(complete(payload))
     }
     if (endpoint === '/api/files/delete') {
       for (const id of payload.ids) {

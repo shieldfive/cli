@@ -48,7 +48,7 @@ const DELETE_PATH = '/api/files/delete'
 const CAPABILITIES_PATH = '/api/files/upload-capabilities'
 
 const MAX_PART_ATTEMPTS = 7
-// Session creation and completion are each limited to 100 requests a minute.
+// Older servers and batch limiters use a one-minute rate window.
 const UPLOAD_RATE_WINDOW_MS = 60_000
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -108,8 +108,7 @@ async function apiRequest({ url, accessToken, body, operation, auth, timeoutMs, 
 // Shared by the workers in one push. Start with single requests so older web
 // deployments and the first upload in a run use their usual protocol.
 export function createUploadBatch(apiBaseUrl, accessToken) {
-  const maxBatchSize = 5
-  let supported = false
+  let maxBatchSize = 1
 
   function queue(path, operation, finalize = false) {
     let pending = []
@@ -129,14 +128,16 @@ export function createUploadBatch(apiBaseUrl, accessToken) {
           operation,
           auth: entries[0].auth,
         })
-        if (response.headers.get('X-ShieldFive-Upload-Batch') === '5') supported = true
+        const advertised = Number(response.headers.get('X-ShieldFive-Upload-Batch-Max')
+          ?? response.headers.get('X-ShieldFive-Upload-Batch'))
+        if (Number.isInteger(advertised) && advertised >= 2 && advertised <= 10) maxBatchSize = advertised
         if (entries.length === 1) {
           entries[0].resolve(response)
           return
         }
         const body = await readJson(response, operation)
         if (!response.ok) {
-          if (!finalize && response.status === 400) supported = false
+          if (!finalize && response.status === 400) maxBatchSize = 1
           const retryAfter = response.headers.get('Retry-After')
           for (const entry of entries) entry.resolve(Response.json(body, {
             status: response.status,
@@ -165,7 +166,7 @@ export function createUploadBatch(apiBaseUrl, accessToken) {
 
     return (payload, auth) => new Promise((resolve, reject) => {
       pending.push({ payload, auth, resolve, reject })
-      if (!supported || pending.length === maxBatchSize) void flush()
+      if (pending.length >= maxBatchSize) void flush()
       else timer ??= setTimeout(() => {
         timer = undefined
         void flush()

@@ -165,6 +165,8 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
   const locks = createLocks(href)
   let active = 0
   let writing = Promise.resolve()
+  let replacing = Promise.resolve()
+  const putting = new Map()
 
   async function find(parts) {
     let entry = vault.root
@@ -378,7 +380,11 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
         size ??= spool.size
         try {
           const staged = await vault.put(parent, entry ? temporaryName() : name, spool ? spool.read() : body, size, signal)
-          if (entry) await replace(entry, staged, parent, name, signal)
+          if (entry) {
+            const current = replacing.then(() => replace(entry, staged, parent, name, signal))
+            replacing = current.catch(() => {})
+            await current
+          }
           res.statusCode = entry ? 204 : 201
         } finally {
           await spool?.close()
@@ -436,12 +442,28 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
     res.setHeader('Allow', methods.join(', '))
     if (!methods.includes(req.method)) throw new DavError(405)
     if (h.expect?.toLowerCase() === '100-continue') res.writeContinue()
-    if (req.method === 'OPTIONS') return res.writeHead(200).end()
+    if (req.method === 'OPTIONS') {
+      res.setHeader('MS-Author-Via', 'DAV')
+      return res.writeHead(200).end()
+    }
     const parts = pathParts(req.url)
 
     if (WRITE_METHODS.includes(req.method)) {
-      // Serialize bridge mutations, including their path checks.
-      const current = writing.then(() => handleWrite(req, res, parts, signal))
+      const write = () => handleWrite(req, res, parts, signal)
+      // Independent PUTs can share session and completion requests. Ancestor
+      // changes and DAV locks run between groups, and the same path stays FIFO.
+      if (req.method === 'PUT') {
+        const path = href(parts)
+        const current = Promise.all([writing, putting.get(path)]).then(write)
+        const settled = current.catch(() => {})
+        putting.set(path, settled)
+        try {
+          return await current
+        } finally {
+          if (putting.get(path) === settled) putting.delete(path)
+        }
+      }
+      const current = Promise.all([writing, ...putting.values()]).then(write)
       writing = current.catch(() => {})
       return current
     }

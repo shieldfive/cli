@@ -69,6 +69,24 @@ test('encrypted DAV passes multipart upload, ranged video, copy, move, overwrite
   assert.ok(!f.calls.some((c) => c.endpoint === '/api/files/delete'))
 })
 
+test('independent PUTs batch session creation and completion', async (t) => {
+  const f = await fixture({ batch: true })
+  t.after(() => f.stop())
+  assert.equal((await f.request('/input', 'MKCOL')).status, 201)
+  assert.equal((await f.request('/input/first', 'PUT', { body: 'first' })).status, 201)
+  const writes = Array.from({ length: 10 }, (_, i) =>
+    f.request('/input/file-' + i, 'PUT', { body: 'payload-' + i }))
+  const replies = await Promise.all(writes)
+  assert.ok(replies.every((response) => response.status === 201))
+  for (const endpoint of ['create-upload-session', 'complete-upload']) {
+    assert.ok(f.calls.some((call) =>
+      call.endpoint === '/api/files/' + endpoint && call.payload.items?.length > 1), endpoint)
+  }
+  assert.equal((await f.request('/input', 'MOVE', { headers: { Destination: '/moved' } })).status, 201)
+  const result = await f.request('/moved/file-9', 'GET')
+  assert.equal(await result.text(), 'payload-9')
+})
+
 test('loopback rejects foreign Host, browser traffic, and writes in read-only mode', async (t) => {
   const f = await fixture({ readOnly: true })
   t.after(() => f.stop())
