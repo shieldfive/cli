@@ -1,10 +1,10 @@
-import { encryptNameV6 } from '@shieldfive/crypto/vault'
+import { encryptNameV6, encryptNameV7 } from '@shieldfive/crypto/vault'
 import { deriveMlKemKeypair } from '@shieldfive/crypto/pq-hybrid-v1'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { _internals } from '../migrate.mjs'
 import { resolveToken } from '../network.mjs'
-import { decryptStoredName } from '../thumbnailBackfill.mjs'
+import { decryptStoredName } from '../names.mjs'
 import { createUploadBatch, newRowBoundId, uploadStream } from '../upload.mjs'
 import { base64ToBytes, bytesToBase64, generateRandomKeyB64, hashMetadataV4, unwrapKeyB64, wrapKeyB64 } from '../uploadCrypto.mjs'
 import { DavError, openBody, rechunk } from './content.mjs'
@@ -33,6 +33,7 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
   const authorized = new Map()
   let cachedEntries = 0
   let tree
+  let nameV7Enabled = false
   let secret
   let listSlot = 0
 
@@ -42,7 +43,16 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
   }
   async function getTree() {
     if (!tree || tree.until <= Date.now()) {
-      const current = { until: Date.now() + CACHE_MS, data: api('/api/folders/tree').then((r) => flattenTree(r.tree)) }
+      const current = {
+        until: Date.now() + CACHE_MS,
+        data: Promise.all([
+          api('/api/folders/tree?nameV7=1'),
+          api('/api/vault/name-v7').catch(() => null),
+        ]).then(([response, capability]) => {
+          nameV7Enabled = capability?.enabled === true
+          return flattenTree(response.tree)
+        }),
+      }
       tree = current
       try {
         await current.data
@@ -82,7 +92,9 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
       signal.throwIfAborted()
       if (++scanned > MAX_DIRECTORY_ROWS) throw new DavError(507)
       const old = previousById.get(row.id)
-      const name = old?.row.name === row.name ? old.name : await decryptStoredName(row.name, parentKey, rootKeyB64, row.id)
+      const name = old?.row.name === row.name && old?.row.name_v7 === row.name_v7
+        ? old.name
+        : await decryptStoredName(row.name, parentKey, rootKeyB64, row.id, row.name_v7)
       if (!validName(name)) return
       if (result.has(name)) {
         result.set(name, null)
@@ -102,7 +114,8 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
     }
     let cursor
     do {
-      const query = new URLSearchParams({ limit: '100' })
+      const query = new URLSearchParams({ limit: nameV7Enabled ? '500' : '100' })
+      if (nameV7Enabled) query.set('nameV7', '1')
       if (parent.id) query.set('folderId', parent.id)
       if (cursor) query.set('cursor', cursor)
       // Stay below the owner file-list quota even when walking many pages.
@@ -298,6 +311,19 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
           if (count !== size) throw new DavError(400)
         },
       })
+      if (nameV7Enabled && row.name) {
+        try {
+          const replacement = JSON.stringify(await encryptNameV7({
+            name, folderKey: parentKey ?? uploadKey, rowId: fileId,
+          }))
+          const result = await api('/api/vault/name-v7', {
+            kind: 'file', rows: [{ id: fileId, parent: parent.id, legacy: row.name, replacement }],
+          })
+          if (result.migrated === 1) row.name_v7 = replacement
+        } catch {
+          // The committed upload keeps its legacy name if the sidecar write fails.
+        }
+      }
       const entry = { id: fileId, folder: false, name, parent, size, mtime: fileMtime(fileId), row }
       update(parent, name, entry)
       return entry
