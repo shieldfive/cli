@@ -89,9 +89,14 @@ test('rclone copy, sync and download check at acceptance scale', {
     }
   }
   t.diagnostic(`Scale target: ${remote}`)
-  await rclone('copy', directory, remote)
+  async function timed(command, ...args) {
+    const start = performance.now()
+    await rclone(command, ...args)
+    t.diagnostic(`rclone ${command}: ${((performance.now() - start) / 1000).toFixed(1)} s`)
+  }
+  await timed('copy', directory, remote)
   await writeFile(join(directory, 'small-11'), randomBytes(23))
   await unlink(join(directory, 'small-12'))
-  await rclone('sync', '--size-only', directory, remote)
-  await rclone('check', '--download', directory, remote)
+  await timed('sync', '--size-only', directory, remote)
+  await timed('check', '--download', directory, remote)
 })
