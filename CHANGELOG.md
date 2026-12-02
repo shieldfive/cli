@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.16 - 2026-12-02
+
+### Added
+- Serve an unlocked vault over loopback WebDAV for rclone and native clients.
+- Batch concurrent WebDAV uploads and download grants when the server supports them.
+
+### Fixed
+- Retry a timed-out secure sign-in salt request once.
+
 ## 0.6.15 - 2026-12-02
 
 ### Added
