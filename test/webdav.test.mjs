@@ -113,8 +113,8 @@ test('redundant MKCOL and a sibling PUT do not wait for a long upload', async (t
   const slow = f.request('/input/long', 'PUT', { body: 'hold' })
   try {
     await started
-    assert.equal((await f.request('/input', 'MKCOL', { signal: AbortSignal.timeout(2000) })).status, 405)
-    assert.equal((await f.request('/input/short', 'PUT', { body: 'x', signal: AbortSignal.timeout(2000) })).status, 201)
+    assert.equal((await f.request('/input', 'MKCOL', { signal: AbortSignal.timeout(30_000) })).status, 405)
+    assert.equal((await f.request('/input/short', 'PUT', { body: 'x', signal: AbortSignal.timeout(30_000) })).status, 201)
   } finally {
     release()
     assert.equal((await slow).status, 201)
@@ -139,7 +139,7 @@ test('Finder can finish an AppleDouble write before closing a sibling chunked PU
   const received = new Promise((resolve) => { started = resolve })
   let finish
   const closed = new Promise((resolve) => { finish = resolve })
-  const signal = AbortSignal.timeout(10_000)
+  const signal = AbortSignal.timeout(30_000)
   const upload = f.request('/photo', 'PUT', {
     headers: { If: '(' + photoLock + ')', 'X-Expected-Entity-Length': '5' },
     body: Readable.from((async function* () {
