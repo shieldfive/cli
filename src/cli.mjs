@@ -233,7 +233,7 @@ async function launchAgent({ session, rootKey, config, idleMs }) {
   for (const name of [
     'PATH', 'HOME', 'USER', 'LOGNAME', 'LANG',
     'SF_API_BASE_URL', 'SF_SUPABASE_URL', 'SF_SUPABASE_ANON_KEY', 'SF_STORAGE_IPV4',
-    'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'NODE_EXTRA_CA_CERTS',
+    'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA',
   ]) {
     if (process.env[name]) env[name] = process.env[name]
   }
