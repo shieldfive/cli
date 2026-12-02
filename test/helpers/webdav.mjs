@@ -118,12 +118,17 @@ export async function fixture({ readOnly = false, pageSize = 100, beforeSession,
       })
     }
     if (endpoint === '/api/files/download') {
-      const f = files.get(url.searchParams.get('fileId'))
-      if (!f?.ciphertext) return json({}, 404)
-      return json({
-        url: apiBaseUrl + '/api/files/download/direct?token=' + f.id,
-        encryption: { cskWrapped: f.csk_wrapped, cskIv: f.csk_iv, folderId: f.folder_id, ciphertextSize: f.ciphertext.length },
-      })
+      const grant = (fileId) => {
+        const f = files.get(fileId)
+        if (!f?.ciphertext) return { fileId, status: 404, body: {} }
+        return { fileId, status: 200, body: {
+          url: apiBaseUrl + '/api/files/download/direct?token=' + f.id,
+          encryption: { cskWrapped: f.csk_wrapped, cskIv: f.csk_iv, folderId: f.folder_id, ciphertextSize: f.ciphertext.length },
+        } }
+      }
+      if (req.method === 'POST') return json({ results: payload.fileIds.map(grant) })
+      const { body, status } = grant(url.searchParams.get('fileId'))
+      return json(body, status)
     }
     if (endpoint === '/api/files/move' || endpoint === '/api/folders/move') {
       await beforeMove?.(payload)

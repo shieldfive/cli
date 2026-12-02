@@ -307,20 +307,96 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
     }
   }
 
+  let queuedGrants = new Map()
+  let grantTimer
+  let bulkAvailable = true
+  let retryGrantsAt = 0
+
+  const singleGrant = (id) => api(`/api/files/download?fileId=${encodeURIComponent(id)}`)
+
+  async function flushGrants() {
+    clearTimeout(grantTimer)
+    grantTimer = undefined
+    const entries = queuedGrants
+    queuedGrants = new Map()
+    const fileIds = [...entries.keys()]
+    try {
+      if (bulkAvailable) {
+        let response
+        for (let attempt = 0; ; attempt++) {
+          const wait = retryGrantsAt - Date.now()
+          if (wait > 0) await delay(wait, undefined, { signal })
+          signal.throwIfAborted()
+          try {
+            response = await apiJson(apiBaseUrl, accessToken, '/api/files/download', {
+              method: 'POST', body: { fileIds }, htmlAsMissing: true,
+            })
+            break
+          } catch (error) {
+            if ([404, 405].includes(error.status)) {
+              bulkAvailable = false
+              break
+            }
+            if (error.status !== 429 || attempt >= 1) throw error
+            retryGrantsAt = Math.max(retryGrantsAt, Date.now() + Math.min(error.retryAfterMs ?? 60_000, 60_000))
+          }
+        }
+        if (response) {
+          const { results } = response
+          if (!Array.isArray(results) || results.length !== fileIds.length ||
+              results.some((item, index) => item?.fileId !== fileIds[index] ||
+                !Number.isInteger(item.status) || item.status < 200 || item.status > 599)) {
+            throw new DavError(502)
+          }
+          for (const { fileId, status, body } of results) {
+            const { resolve, reject } = entries.get(fileId)
+            if (status === 200) resolve(body)
+            else reject(new DavError(status))
+          }
+          return
+        }
+      }
+      for (const [fileId, { resolve }] of entries) resolve(singleGrant(fileId))
+    } catch (error) {
+      for (const { reject } of entries.values()) reject(error)
+    }
+  }
+
+  function queueGrant(id) {
+    if (!bulkAvailable) return singleGrant(id)
+    return new Promise((resolve, reject) => {
+      queuedGrants.set(id, { resolve, reject })
+      if (queuedGrants.size === 10) void flushGrants()
+      else grantTimer ??= setTimeout(() => void flushGrants(), 50)
+    })
+  }
+
+  const pendingGrants = new Map()
   async function authorize(entry, requestSignal) {
     signal.throwIfAborted()
     requestSignal.throwIfAborted()
     const cached = authorized.get(entry.id)
     if (cached?.expiresAt > Date.now() + 10_000 && cached.encryption.folderId === entry.parent.id) return cached
     authorized.delete(entry.id)
-    const payload = await api(`/api/files/download?fileId=${encodeURIComponent(entry.id)}`)
+    let grant = pendingGrants.get(entry.id)
+    if (!grant) {
+      grant = redeemGrant(entry).finally(() => pendingGrants.delete(entry.id))
+      pendingGrants.set(entry.id, grant)
+    }
+    const result = await grant
+    requestSignal.throwIfAborted()
+    return result
+  }
+
+  async function redeemGrant(entry) {
+    const payload = await queueGrant(entry.id)
     const proxy = new URL(payload.url)
     if (proxy.origin !== new URL(apiBaseUrl).origin || proxy.pathname !== '/api/files/download/direct' ||
       proxy.username || proxy.password) throw new DavError(502)
     proxy.searchParams.set('stream', 'json')
     proxy.searchParams.set('edge', 'json')
     const response = await fetchImpl(proxy, {
-      redirect: 'error', signal: AbortSignal.any([signal, requestSignal, AbortSignal.timeout(30_000)]),
+      redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       headers: { Authorization: `Bearer ${await resolveToken(accessToken)}` },
     })
     if (!response.ok || !['edge', 'storage'].includes(response.headers.get('x-sf-delivery'))) {

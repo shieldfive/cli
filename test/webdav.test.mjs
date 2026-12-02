@@ -83,6 +83,19 @@ test('concurrent PUTs preserve the bytes at each destination', async (t) => {
   assert.equal(await result.text(), 'payload-9')
 })
 
+test('concurrent GETs batch distinct grants and share the same-file redemption', async (t) => {
+  const f = await fixture()
+  t.after(() => f.stop())
+  await status(f, '/a', 'PUT', 201, { body: 'alpha' })
+  await status(f, '/b', 'PUT', 201, { body: 'beta' })
+  const paths = ['/a', '/b', '/a']
+  const responses = await Promise.all(paths.map((path) => status(f, path, 'GET', 200)))
+  assert.deepEqual(await Promise.all(responses.map((response) => response.text())), ['alpha', 'beta', 'alpha'])
+  const grants = f.calls.filter(({ endpoint }) => endpoint === '/api/files/download')
+  assert.equal(grants.length, 1)
+  assert.deepEqual(new Set(grants[0].payload.fileIds), new Set(f.files.keys()))
+})
+
 test('redundant MKCOL and a sibling PUT do not wait for a long upload', async (t) => {
   let entered
   let release
