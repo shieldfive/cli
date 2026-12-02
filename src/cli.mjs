@@ -38,6 +38,7 @@ function usage() {
       '                              [--no-thumbnails]  skip making encrypted previews',
       '                              (symlinks are never followed; photo and video previews are',
       '                              made and encrypted here; video previews need ffmpeg)',
+      '  names [--migrate] [--count-only]  list vault names as JSON Lines or print counts',
       '  thumbnails <folder>          add encrypted previews to photos/videos already pushed from',
       '                              <folder>, made from the local originals (no re-upload, no download)',
       '                              [--dry-run] count only  [--media] [--vault-folder=<a/b>]',
@@ -634,6 +635,30 @@ function printThumbnailSummary(s, flags) {
   else if (s.failed) process.exitCode = 2
 }
 
+async function cmdNames(flags) {
+  const cfg = readLiveConfig(flags)
+  const { runNames } = await import('./names.mjs')
+  const { createSessionTokens } = await import('./sync.mjs')
+  const session = await authAndUnlock(cfg)
+  const accessToken = createSessionTokens({
+    accessToken: session.accessToken,
+    refreshToken: session.refreshToken,
+    expiresAt: session.expiresAt,
+    refresh: session.refreshSession,
+  })
+  const countOnly = flags['count-only'] === true
+  const summary = await runNames({
+    apiBaseUrl: cfg.apiBaseUrl,
+    accessToken,
+    rootKey: session.rootKey,
+    migrate: flags.migrate === true,
+    output: countOnly ? undefined : process.stdout,
+  })
+  const stream = countOnly ? process.stdout : process.stderr
+  stream.write(JSON.stringify(summary) + '\n')
+  if (summary.unreadable) process.exitCode = 2
+}
+
 async function cmdThumbnails(folder, flags) {
   const { agent } = await chooseAuth()
   if (agent) {
@@ -921,6 +946,8 @@ async function main() {
   } else if (cmd === 'push') {
     if (!folder) throw new Error('push needs a <folder>')
     await cmdPush(folder, flags)
+  } else if (cmd === 'names') {
+    await cmdNames(flags)
   } else if (cmd === 'thumbnails') {
     if (!folder) throw new Error('thumbnails needs the local <folder> the files were pushed from')
     await cmdThumbnails(folder, flags)

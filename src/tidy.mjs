@@ -50,7 +50,7 @@ export async function runTidy({
   moveGapMs = MOVE_GAP_MS,
 }) {
   const rootKeyB64 = bytesToBase64(rootKey)
-  const tree = await withRetry(() => apiJson(apiBaseUrl, accessToken, '/api/folders/tree'))
+  const tree = await withRetry(() => apiJson(apiBaseUrl, accessToken, '/api/folders/tree?nameV7=1'))
   const byId = flattenTree(tree.tree)
   const keyCache = new Map()
   const root = await findVaultRoot({ source, media, vaultFolder, byId, rootKeyB64, keyCache, account })
@@ -75,7 +75,7 @@ export async function runTidy({
     const pk = n.parent_id ? folderKeyFor(n.parent_id, byId, rootKeyB64, keyCache) : rootKeyB64
     if (!pk) return null
     try {
-      return await decryptStoredName(n.name, pk, rootKeyB64, n.id)
+      return await decryptStoredName(n.name, pk, rootKeyB64, n.id, n.name_v7)
     } catch {
       return null
     }
@@ -160,7 +160,7 @@ export async function runTidy({
       if (hashOf && hashOf.get(n.id)) name = sysByHash.get(hashOf.get(n.id)) ?? null
       else {
         try {
-          name = await decryptStoredName(n.name, binKeyB64, rootKeyB64, n.id)
+          name = await decryptStoredName(n.name, binKeyB64, rootKeyB64, n.id, n.name_v7)
         } catch {}
       }
       if (name && isSystemDir(name)) inBin.push({ node: n, name, count: subtree(n).length })
@@ -235,7 +235,7 @@ export async function runTidy({
   if (purge) {
     summary.skippedNotEmpty = 0
     // Fresh tree: anything added under these folders since the scan counts.
-    const fresh = flattenTree((await withRetry(() => apiJson(apiBaseUrl, accessToken, '/api/folders/tree'))).tree)
+    const fresh = flattenTree((await withRetry(() => apiJson(apiBaseUrl, accessToken, '/api/folders/tree?nameV7=1'))).tree)
     const freshKids = new Map()
     for (const n of fresh.values()) {
       if (!n.parent_id) continue
