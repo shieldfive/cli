@@ -5,7 +5,7 @@
 Run these commands in Terminal and leave the bridge running.
 
 ```sh
-npm install -g @shieldfive/cli@0.6.16
+npm install -g @shieldfive/cli@0.6.17
 sf login
 sf serve webdav --port=8765
 ```
@@ -27,8 +27,10 @@ For a read-only filesystem mount on macOS, run this in another terminal. [rclone
 
 ```sh
 mkdir -p "$HOME/shieldfive-mount"
-rclone nfsmount shieldfive: "$HOME/shieldfive-mount" --addr 127.0.0.1:0 --read-only --vfs-cache-mode off
+rclone nfsmount shieldfive: "$HOME/shieldfive-mount" --addr 127.0.0.1:0 --read-only --vfs-cache-mode full
 ```
+
+Full VFS caching lets NFS reads reuse downloaded ranges. rclone keeps decrypted file data in its local cache directory. Use `--cache-dir` to choose its location.
 
 Unmount with `umount "$HOME/shieldfive-mount"` before stopping rclone and the bridge.
 
@@ -37,7 +39,7 @@ Unmount with `umount "$HOME/shieldfive-mount"` before stopping rclone and the br
 In PowerShell, install the CLI and supply your account email and password for this session. If your vault has a separate password, set `SF_VAULT_PASSWORD` the same way. Leave the bridge running.
 
 ```powershell
-npm install -g @shieldfive/cli@0.6.16
+npm install -g @shieldfive/cli@0.6.17
 $env:SF_EMAIL = Read-Host "ShieldFive email"
 $env:SF_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host "ShieldFive password" -AsSecureString)).Password
 sf serve webdav --port=8765

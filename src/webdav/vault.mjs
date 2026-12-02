@@ -13,6 +13,8 @@ const { apiJson, flattenTree } = _internals
 const CACHE_MS = 60_000
 const MAX_CACHED_ENTRIES = 150_000
 const MAX_DIRECTORY_ROWS = 150_000
+const MAX_CACHED_CIPHER_BYTES = 32 * 1024 * 1024
+const MAX_CACHED_CIPHER_RANGES = 256
 
 export function validName(name) {
   return typeof name === 'string' && name !== '' && name !== '.' && name !== '..' &&
@@ -31,6 +33,8 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
   const caches = new Map()
   const pending = new Map()
   const authorized = new Map()
+  const cipherRanges = new Map()
+  let cachedCipherBytes = 0
   let cachedEntries = 0
   let tree
   let nameV7Enabled = false
@@ -276,15 +280,16 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
   }
 
   let bin
+  async function findBin() {
+    const row = [...(await getTree()).values()].find((node) => node.is_bin && !node.parent_id)
+    return row ? { id: row.id, folder: true, key: unwrap(row, 'fk', keyOf(root)) } : mkdir(root, 'Bin', true)
+  }
   async function trash(entry) {
-    if (!bin) {
-      const row = [...(await getTree()).values()].find((node) => node.is_bin && !node.parent_id)
-      bin = row ? { id: row.id, folder: true, key: unwrap(row, 'fk', keyOf(root)) } : await mkdir(root, 'Bin', true)
-    }
+    const current = bin ??= findBin()
     try {
-      await move(entry, bin, entry.name, { trash: true })
+      await move(entry, await current, entry.name, { trash: true })
     } catch (error) {
-      bin = null
+      if (bin === current) bin = null
       throw error
     }
   }
@@ -449,6 +454,7 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
       csk_wrapped: encryption.cskWrapped, csk_iv: encryption.cskIv,
     }, 'csk', keyOf(entry.parent)))
     const cipherSize = encryption.ciphertextSize
+    const cacheKey = (start, length) => `${entry.id}:${cipherSize}:${start}:${length}`
     try {
       if (!Number.isSafeInteger(cipherSize) || cipherSize <= 0) throw new DavError(502)
       return await openBody({
@@ -464,12 +470,20 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
           return secret
         },
         async readRange(start, end) {
+          requestSignal.throwIfAborted()
+          const size = end - start + 1
+          const rangeKey = cacheKey(start, size)
+          const cached = cipherRanges.get(rangeKey)
+          if (cached) {
+            cipherRanges.delete(rangeKey)
+            cipherRanges.set(rangeKey, cached)
+            return cached
+          }
           if (auth.expiresAt <= Date.now() + 10_000) auth = await authorize(entry, requestSignal)
           const res = await fetchImpl(auth.edge, {
             redirect: 'error', signal: AbortSignal.any([signal, requestSignal, AbortSignal.timeout(120_000)]),
             headers: { Range: `bytes=${start}-${end}`, 'Accept-Encoding': 'identity' },
           })
-          const size = end - start + 1
           if (res.status !== 206 || res.headers.get('content-range') !== `bytes ${start}-${end}/${cipherSize}`) {
             await res.body?.cancel()
             throw new DavError(502)
@@ -484,6 +498,21 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
           if (used !== size) throw new DavError(502)
           return bytes
         },
+        cacheVerifiedRange(start, bytes) {
+          if (requestSignal.aborted || signal.aborted) return
+          const size = bytes.byteLength
+          const rangeKey = cacheKey(start, size)
+          // Small overlapping DAV reads often touch the same encrypted frame.
+          if (cipherRanges.has(rangeKey) || size > MAX_CACHED_CIPHER_BYTES) return
+          while (cachedCipherBytes + size > MAX_CACHED_CIPHER_BYTES ||
+                 cipherRanges.size >= MAX_CACHED_CIPHER_RANGES) {
+            const oldest = cipherRanges.keys().next().value
+            cachedCipherBytes -= cipherRanges.get(oldest).byteLength
+            cipherRanges.delete(oldest)
+          }
+          cipherRanges.set(rangeKey, bytes)
+          cachedCipherBytes += size
+        },
       })
     } finally {
       key.fill(0)
@@ -493,6 +522,8 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
   signal.addEventListener('abort', () => {
     caches.clear()
     authorized.clear()
+    cipherRanges.clear()
+    cachedCipherBytes = 0
     tree = null
     void secret?.then((key) => key.fill(0), () => {})
     bin = null

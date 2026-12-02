@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.17 - 2026-12-03
+
+### Fixed
+
+- Let Finder write AppleDouble metadata while the main WebDAV upload is still streaming.
+- Reuse authenticated ciphertext ranges across overlapping reads and document full VFS caching for rclone NFS mounts.
+- Preserve the Node system CA setting in the detached agent.
+
 ## 0.6.16 - 2026-12-02
 
 ### Added
