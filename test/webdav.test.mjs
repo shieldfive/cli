@@ -152,3 +152,73 @@ test('encrypted spool replays its exact length and rejects bodies over the cap',
   }
   await assert.rejects(spoolBody([source], signal, source.length - 1), { davStatus: 413 })
 })
+
+test('encrypted offset segments and dead properties survive a bridge restart', async (t) => {
+  const f = await fixture({ separateProcess: true })
+  t.after(() => f.stop())
+  const id = randomBytes(32).toString('hex')
+  const body = randomBytes(128 * 1024 + 19)
+  const offset = 65_541
+  const headers = { 'Upload-Id': id }
+  const append = (start, bytes, expected = 204) => status(f, '/resume', 'PATCH', expected, {
+    headers: { ...headers, 'Upload-Offset': String(start) }, body: bytes,
+  })
+  const first = await append(0, body.subarray(0, offset))
+  assert.equal(first.headers.get('upload-offset'), String(offset))
+  await status(f, '/resume', 'HEAD', 404)
+  await status(f, '/', 'PROPPATCH', 207, { body:
+    '<D:propertyupdate xmlns:D="DAV:" xmlns:T="urn:test"><D:set><D:prop><T:name>persisted</T:name></D:prop></D:set></D:propertyupdate>',
+  })
+  await f.restart(true)
+  assert.match(await (await status(f, '/', 'PROPFIND', 207, { headers: { Depth: '0' } })).text(), /persisted/)
+  assert.equal((await status(f, '/resume', 'PATCH', 204, { headers })).headers.get('upload-offset'), String(offset))
+  await append(0, body.subarray(offset), 409)
+  await append(offset, body.subarray(offset))
+  await status(f, '/resume', 'PATCH', 201, {
+    headers: { ...headers, 'Upload-Offset': String(body.length), 'Upload-Length': String(body.length), 'Upload-Complete': 'true' },
+  })
+  assert.deepEqual(Buffer.from(await (await status(f, '/resume', 'GET', 200)).arrayBuffer()), body)
+})
+
+test('interrupted overwrite before swap keeps the original path and bytes', async (t) => {
+  let reachedSwap
+  let release
+  const reached = new Promise((resolve) => { reachedSwap = resolve })
+  const blocked = new Promise((resolve) => { release = resolve })
+  let uploadStarted
+  const started = new Promise((resolve) => { uploadStarted = resolve })
+  const f = await fixture({
+    separateProcess: true,
+    beforeSession(payload) {
+      if (payload.sizeBytes === 10_000_000) uploadStarted()
+    },
+    async beforeMove(payload) {
+      if (payload.items.length !== 2) return
+      reachedSwap()
+      await blocked
+    },
+  })
+  t.after(() => f.stop())
+  await status(f, '/overwrite', 'PUT', 201, { body: 'old bytes' })
+  // An incomplete request cannot reach the two-row swap.
+  const interrupted = http.request(new URL('overwrite', f.url), {
+    method: 'PUT', headers: { Authorization: f.authorization, 'Content-Length': 10_000_000 },
+  })
+  interrupted.on('error', () => {})
+  interrupted.write(Buffer.alloc(1024, 97))
+  await started
+  await f.restart(true)
+  interrupted.destroy()
+  const original = await status(f, '/overwrite', 'GET', 200)
+  assert.equal(await original.text(), 'old bytes')
+  // While the swap is pending, concurrent readers still resolve the old name.
+  const result = status(f, '/overwrite', 'PUT', 204, { body: 'complete replacement' })
+  try {
+    await reached
+    assert.equal(await (await status(f, '/overwrite', 'GET', 200)).text(), 'old bytes')
+  } finally {
+    release()
+  }
+  await result
+  assert.equal(await (await status(f, '/overwrite', 'GET', 200)).text(), 'complete replacement')
+})

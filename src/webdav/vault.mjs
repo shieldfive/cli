@@ -222,6 +222,45 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
     })
   }
 
+  async function swap(old, staged, parent, name, backupName) {
+    if (old.folder !== staged.folder) throw new DavError(409)
+    const prefix = old.folder ? 'fk' : 'csk'
+    const fieldsFor = async (entry, nextName) => {
+      const key = entry.folder ? entry.key : unwrap(entry.row, prefix, keyOf(entry.parent))
+      return { id: entry.id, ...await sealedFields({ id: entry.id, name: nextName, parent, key, prefix }) }
+    }
+    const items = [await fieldsFor(old, backupName), await fieldsFor(staged, name)]
+    const resource = old.folder ? 'folders' : 'files'
+    const renamed = (entry, nextName, fields) => ({
+      ...entry, name: nextName, parent, row: { ...entry.row, ...fields, name: fields.name_encrypted },
+    })
+    const backup = renamed(old, backupName, items[0])
+    try {
+      const result = await api(`/api/${resource}/move`, { newParentId: parent.id, items })
+      if (result.moved !== 2 || result.refused?.length) throw new DavError(409)
+    } catch (error) {
+      // A transport error can follow a committed transaction. Reload on the
+      // next lookup instead of guessing which names the server committed.
+      evict(parent.id)
+      evict(staged.parent.id)
+      throw error
+    } finally {
+      authorized.delete(old.id)
+      authorized.delete(staged.id)
+      if (old.folder) {
+        tree = null
+        evict(old.id)
+        evict(staged.id)
+      }
+    }
+    update(staged.parent, staged.name, null)
+    update(parent, backupName, backup)
+    update(parent, name, renamed(staged, name, items[1]))
+    // The destination is already committed. Keep a recoverable backup under
+    // its temporary name if Bin cleanup fails.
+    await trash(backup).catch(() => {})
+  }
+
   let bin
   async function trash(entry) {
     if (!bin) {
@@ -277,12 +316,13 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
     const proxy = new URL(payload.url)
     if (proxy.origin !== new URL(apiBaseUrl).origin || proxy.pathname !== '/api/files/download/direct' ||
       proxy.username || proxy.password) throw new DavError(502)
+    proxy.searchParams.set('stream', 'json')
     proxy.searchParams.set('edge', 'json')
     const response = await fetchImpl(proxy, {
       redirect: 'error', signal: AbortSignal.any([signal, requestSignal, AbortSignal.timeout(30_000)]),
       headers: { Authorization: `Bearer ${await resolveToken(accessToken)}` },
     })
-    if (!response.ok || response.headers.get('x-sf-delivery') !== 'edge') {
+    if (!response.ok || !['edge', 'storage'].includes(response.headers.get('x-sf-delivery'))) {
       await response.body?.cancel()
       throw new DavError(502)
     }
@@ -355,5 +395,5 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
     bin = null
   }, { once: true })
 
-  return { root, children, mkdir, move, trash, put, open }
+  return { root, children, mkdir, move, swap, trash, put, open }
 }

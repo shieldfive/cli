@@ -342,9 +342,10 @@ The bridge decrypts data on your computer and speaks plain HTTP over
 `127.0.0.1`. Its ephemeral credentials grant access to the mount, so keep them
 on this computer. The bridge performs no plaintext disk staging. DAV clients
 and the OS may maintain their own local caches. Stop the foreground command
-when finished. File reads require the ShieldFive ciphertext download edge.
-Interrupted PUTs are replayed from the beginning. See the [design and remaining
-compatibility limits](docs/webdav-rclone-design.md).
+when finished. File reads use ShieldFive's signed ciphertext range delivery.
+Generic DAV clients replay interrupted PUTs from the beginning. The bridge's
+PATCH extension supports offset-aware clients. See the [bridge design and
+resume protocol](docs/webdav-rclone-design.md#restarting-an-interrupted-upload).
 
 ## What the agent can and cannot do
 

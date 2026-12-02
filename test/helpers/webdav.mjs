@@ -1,6 +1,9 @@
+import { fork } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { createServer } from 'node:http'
 import { Readable } from 'node:stream'
 import { request as httpRequest } from 'undici'
@@ -10,7 +13,7 @@ import { createVault } from '../../src/webdav/vault.mjs'
 
 const CHUNK = 5 * 1024 * 1024
 
-export async function fixture({ readOnly = false, pageSize = 100 } = {}) {
+export async function fixture({ readOnly = false, pageSize = 100, beforeSession, beforeMove, separateProcess = false } = {}) {
   const rootKey = randomBytes(32)
   const files = new Map()
   const folders = new Map()
@@ -35,6 +38,12 @@ export async function fixture({ readOnly = false, pageSize = 100 } = {}) {
         name: fields.name_encrypted, created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       }
     }
+    if (endpoint.startsWith('/fixture/edge/')) {
+      const file = files.get(endpoint.split('/').at(-1))
+      const [start, end] = req.headers.range.slice(6).split('-').map(Number)
+      return res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${file.ciphertext.length}` })
+        .end(file.ciphertext.subarray(start, end + 1))
+    }
     if (endpoint.startsWith('/storage/')) {
       const [, , id, part] = endpoint.split('/')
       files.get(id).parts.set(Number(part), bytes)
@@ -53,6 +62,7 @@ export async function fixture({ readOnly = false, pageSize = 100 } = {}) {
     }
     if (endpoint === '/api/files/upload-capabilities') return json({ emptyCipherV3: true })
     if (endpoint === '/api/files/create-upload-session') {
+      await beforeSession?.(payload)
       const fileId = payload.clientUploadId
       const multipart = payload.sizeBytes > CHUNK
       files.set(fileId, {
@@ -99,6 +109,7 @@ export async function fixture({ readOnly = false, pageSize = 100 } = {}) {
       })
     }
     if (endpoint === '/api/files/move' || endpoint === '/api/folders/move') {
+      await beforeMove?.(payload)
       const collection = endpoint.includes('folders') ? folders : files
       for (const fields of payload.items) {
         const original = collection.get(fields.id)
@@ -111,51 +122,84 @@ export async function fixture({ readOnly = false, pageSize = 100 } = {}) {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const apiBaseUrl = `http://127.0.0.1:${server.address().port}`
-  const controller = new AbortController()
-  let onReady
-  const ready = new Promise((resolve) => { onReady = resolve })
-  const task = serveWebDav({
-    apiBaseUrl, accessToken: 'test-bearer', rootKey, signal: controller.signal, onReady, readOnly,
-    makeVault(options) {
-      return createVault({
-        ...options,
-        async fetchImpl(url, init) {
-          if (url.pathname === '/api/files/download/direct') {
-            if (init.headers.Authorization !== 'Bearer test-bearer') return new Response(null, { status: 401 })
-            return Response.json({
-              url: `https://test-edge.invalid/${url.searchParams.get('token')}`, expiresAt: Date.now() + 300_000,
-            }, { headers: { 'X-SF-Delivery': 'edge' } })
-          }
-          if (init.headers.Authorization) throw new Error('Vault token sent to edge')
-          const f = files.get(url.pathname.slice(1))
-          const [start, end] = init.headers.Range.slice(6).split('-').map(Number)
-          downloads.push({ id: f.id, start, end })
-          return new Response(f.ciphertext.subarray(start, end + 1), {
-            status: 206,
-            headers: { 'Content-Range': `bytes ${start}-${end}/${f.ciphertext.length}` },
-          })
-        },
-      })
-    },
-  })
-  const { url, credentials } = await Promise.race([ready, task])
-  const { username, password } = JSON.parse(await readFile(credentials))
-  const authorization = 'Basic ' + Buffer.from(username + ':' + password).toString('base64')
+  let controller
+  let task
+  let child
+  let connection
+  const stateDirectory = await mkdtemp(join(tmpdir(), 'shieldfive-dav-fixture-'))
+  async function startBridge() {
+    const propertyDirectory = join(stateDirectory, 'props')
+    const uploadDirectory = join(stateDirectory, 'uploads')
+    if (separateProcess) {
+      child = fork(new URL('./webdav-process.mjs', import.meta.url), { execArgv: [] })
+      task = once(child, 'exit')
+      const ready = once(child, 'message').then(([info]) => info)
+      child.send({ apiBaseUrl, key: rootKey.toString('base64'), propertyDirectory, uploadDirectory })
+      const info = await Promise.race([ready, task.then(() => { throw new Error('Bridge exited before listening') })])
+      return setConnection(info)
+    }
+    controller = new AbortController()
+    let onReady
+    const ready = new Promise((resolve) => { onReady = resolve })
+    task = serveWebDav({
+      propertyDirectory, uploadDirectory,
+      apiBaseUrl, accessToken: 'test-bearer', rootKey, signal: controller.signal, onReady, readOnly,
+      makeVault(options) {
+        return createVault({
+          ...options,
+          async fetchImpl(url, init) {
+            if (url.pathname === '/api/files/download/direct') {
+              if (init.headers.Authorization !== 'Bearer test-bearer') return new Response(null, { status: 401 })
+              return Response.json({
+                url: `https://test-edge.invalid/${url.searchParams.get('token')}`, expiresAt: Date.now() + 300_000,
+              }, { headers: { 'X-SF-Delivery': 'edge' } })
+            }
+            if (init.headers.Authorization) throw new Error('Vault token sent to edge')
+            const f = files.get(url.pathname.slice(1))
+            const [start, end] = init.headers.Range.slice(6).split('-').map(Number)
+            downloads.push({ id: f.id, start, end })
+            return new Response(f.ciphertext.subarray(start, end + 1), {
+              status: 206,
+              headers: { 'Content-Range': `bytes ${start}-${end}/${f.ciphertext.length}` },
+            })
+          },
+        })
+      },
+    })
+    return setConnection(await Promise.race([ready, task]))
+  }
+  async function setConnection({ url, credentials }) {
+    const { username, password } = JSON.parse(await readFile(credentials))
+    const authorization = 'Basic ' + Buffer.from(username + ':' + password).toString('base64')
+    connection = { url, credentials, username, password, authorization }
+    return connection
+  }
+  async function stopBridge(crash = false) {
+    if (child) child.kill(crash ? 'SIGKILL' : 'SIGTERM')
+    else controller.abort()
+    await task
+  }
+  await startBridge()
   return {
-    apiBaseUrl, url, credentials, username, password, authorization, files, folders, calls, downloads, rootKey,
+    apiBaseUrl, ...connection, files, folders, calls, downloads, rootKey, stateDirectory,
+    async restart(crash = false) {
+      await stopBridge(crash)
+      if (crash && separateProcess) await rm(dirname(connection.credentials), { recursive: true, force: true })
+      Object.assign(this, await startBridge())
+    },
     async request(path, method, init = {}) {
-      const { statusCode, headers, body } = await httpRequest(new URL(path, url), {
-        ...init, method, headers: { Authorization: authorization, ...init.headers },
+      const { statusCode, headers, body } = await httpRequest(new URL(path, connection.url), {
+        ...init, method, headers: { Authorization: connection.authorization, ...init.headers },
       })
       const stream = method === 'HEAD' || [204, 304].includes(statusCode) ? null : Readable.toWeb(body)
       return new Response(stream, { status: statusCode, headers })
     },
     async stop() {
-      controller.abort()
-      await task
+      await stopBridge()
       server.closeAllConnections()
       await new Promise((resolve) => server.close(resolve))
       rootKey.fill(0)
+      await rm(stateDirectory, { recursive: true, force: true })
     },
   }
 }

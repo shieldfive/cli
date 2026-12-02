@@ -6,24 +6,41 @@ Founder approval recorded 2026-12-02.
 
 The bridge resolves names locally using the vault's existing encrypted folder tree and cursor-paged file listing. Decrypted indexes are held in memory with a TTL, bounded across cached directories and invalidated on writes. A Depth 1 response streams XML with backpressure. Exact Unicode names are preserved and ambiguous duplicate names fail closed. The Bin is excluded from the mount.
 
-Owner download authorization yields the existing signed edge URL. The bridge requests ciphertext ranges, validates upstream range framing, authenticates the file header and opens only the required chunks. It checks row binding for row-bound files. The bridge exposes the plaintext size and byte ranges to the local client. Existing row timestamps and immutable file IDs provide file modification times and ETags.
+Owner download authorization yields a signed ciphertext URL through the native streaming grant. The API can deliver through the configured edge or directly from storage. The bridge requests ciphertext ranges, validates upstream range framing, authenticates the file header and opens only the required chunks. It checks row binding for row-bound files. The bridge exposes the plaintext size and byte ranges to the local client. Existing row timestamps and immutable file IDs provide file modification times and ETags.
 
 PUT with a declared length streams into the existing row-bound encrypted upload pipeline. When a client omits the length, a private, ephemeral encrypted spool supplies the length required by the upload protocol. The spool key is held in memory, and the spool is removed when the request ends. A killed process may leave unusable ciphertext. The ShieldFive service receives the same encrypted names, wrapped keys and ciphertext as it does from other CLI uploads. It continues to see operational metadata including size, timestamps and folder relationships.
 
-MKCOL creates a wrapped folder key and encrypted row-bound name. MOVE and trash operations rewrap the existing row key to the destination parent. COPY downloads and re-encrypts locally under a new row and key. Overwrites using separate vault requests cannot provide a cross-client transaction. Target replacement requires special care to retain recoverable prior content. The existing upload protocol seals the final plaintext length in the header and ordinary DAV clients replay an interrupted PUT from byte zero. True restart resume needs both a durable encrypted transfer protocol and a replay or offset contract with the DAV client.
+MKCOL creates a wrapped folder key and encrypted row-bound name. MOVE and trash operations rewrap the existing row key to the destination parent. COPY downloads and re-encrypts locally under a new row and key.
+
+An overwrite uploads a complete replacement under a random encrypted name in the destination folder. One bulk move makes the new name visible and renames the old row to a second random name. A subsequent move sends the old row to the Bin. If the bridge stops before the swap, the old row stays at its original path. If it stops after the swap and before Bin cleanup, the new row is visible and the old row remains recoverable under its temporary name. The existing files RPC reports partial row counts and has no compare-and-swap preconditions. Concurrent vault modifications outside the bridge can still race the swap. COPY and MOVE across file and collection types use separate RPCs and have a best-effort rollback.
+
+Read-write listeners advertise DAV classes 1 and 2. Shared and exclusive locks, depth and timeout, refresh, lock discovery and conditional writes are scoped to one listener. Dead properties are encrypted with vault-key-derived keys and stored locally by resource ID. Renames preserve properties and copies duplicate them. The property store persists across bridge restarts on the same machine.
+
+## Restarting an interrupted upload
+
+Generic clients use ordinary PUT. An offset-aware client can send the following PATCH requests to the file URL after authenticating with the current bridge credentials. Reuse the same path and a client-generated 32-byte random `Upload-Id` encoded as 64 lowercase hex characters.
+
+| Operation | Request headers and body |
+|---|---|
+| Query committed offset | `Upload-Id` with an empty body and no `Upload-Offset`. The bridge returns the next byte offset in `Upload-Offset`. |
+| Append bytes | `Upload-Id`, `Upload-Offset` and `Content-Length`. Send 1 byte to 8 MiB per request. A mismatch returns 409. Advance only to the offset confirmed by the bridge. |
+| Commit | `Upload-Id`, `Upload-Offset`, `Upload-Length` and `Upload-Complete: true`, with an empty body. Both offsets must equal the total plaintext length. |
+| Cancel | `Upload-Id`, `Upload-Offset` and `Upload-Complete: cancel`, with an empty body. |
+
+Completed segments are authenticated and stored on the local disk. If the bridge stops mid-segment, resend that segment from the last committed offset. Finalization streams the saved segments through the existing encrypted vault upload. If finalization is interrupted before the vault commit, retrying it replays the storage upload from the local spool. After an ambiguous final response, verify the destination before retrying. Generic rclone WebDAV and native mounts do not negotiate this PATCH extension. Use one listener for an upload and keep the total within 10 GiB and 4,096 segments. Cancel abandoned sessions to reclaim local storage.
+
 
 The rclone integration uses its built-in WebDAV backend with vendor `other`. Native rclone support is deferred. Verification covers the loopback protocol and storage boundary, then local Supabase or staging, litmus, rclone transfer checks, and native OS mount clients. Record limits and unverified checks in the result.
 
 ## Current implementation limits
 
-- The DAV listener implements the requested file methods and finite Depth
-  PROPFIND. It provides live properties, but has no DAV locking or persistent
-  dead properties. Native mount clients may choose read-only mode or refuse an
-  HTTP/Basic mount under their local policy.
+- Native mount clients may refuse HTTP Basic under local policy. DAV locks
+  coordinate requests reaching one bridge. They expire on listener shutdown
+  and do not coordinate writes from other vault clients.
 - Seekable reads support framed suites 0x01 and 0x03 with a known plaintext size.
   Clients requesting several ranges in one header receive the full file.
-  A configured ciphertext download edge is required. The bridge authenticates
-  the header and each chunk before passing its bytes to the client.
+  A native streaming grant or configured ciphertext download edge is required.
+  The bridge authenticates the header and each chunk before returning bytes.
 - Cold directory reads are limited by existing API quotas and by Argon2id for
   each encrypted name. Paging bounds individual backend responses. The memory
   cache reuses decoded names for unchanged rows on refresh. The implementation
@@ -33,11 +50,6 @@ The rclone integration uses its built-in WebDAV backend with vendor `other`. Nat
   the server-side creation timestamp for older rows. Folder mtime comes from
   vault metadata. A file's immutable vault ID provides a stable ETag across
   MOVE and a new ETag after replacement.
-- Overwrite creates an encrypted staging row first, then moves the old row to
-  the Bin and renames the staging row. If the last step fails, the old row is
-  recoverable from the Bin and the new row retains its temporary vault name.
-  Concurrent changes made outside the bridge and ambiguous remote outcomes
-  require reconciliation.
 - Anyone who can access the unlocked agent socket can start a bridge with
   vault access. The bridge does not expand that access to another interface.
   WebDAV credentials are kept in a private local file for the connection and
