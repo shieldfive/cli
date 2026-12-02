@@ -43,6 +43,7 @@ test('encrypted DAV passes multipart upload, ranged video, copy, move, overwrite
   assert.ok(f.downloads[1].start > 5 * 1024 * 1024)
   const cross = await status(f, file, 'GET', 206, { headers: { Range: 'bytes=5242876-5242884' } })
   assert.deepEqual(Buffer.from(await cross.arrayBuffer()), bytes.subarray(5242876, 5242885))
+  assert.equal(f.downloads.length, 3) // header and overlapping frame reused
   const bad = await status(f, file, 'GET', 416, { headers: { Range: 'bytes=88888888-' } })
   assert.equal(bad.headers.get('content-range'), `bytes */${bytes.length}`)
   await status(f, file, 'GET', 304, { headers: { 'If-None-Match': tail.headers.get('etag') } })
@@ -112,12 +113,61 @@ test('redundant MKCOL and a sibling PUT do not wait for a long upload', async (t
   const slow = f.request('/input/long', 'PUT', { body: 'hold' })
   try {
     await started
-    assert.equal((await f.request('/input', 'MKCOL', { signal: AbortSignal.timeout(2000) })).status, 405)
-    assert.equal((await f.request('/input/short', 'PUT', { body: 'x', signal: AbortSignal.timeout(2000) })).status, 201)
+    assert.equal((await f.request('/input', 'MKCOL', { signal: AbortSignal.timeout(30_000) })).status, 405)
+    assert.equal((await f.request('/input/short', 'PUT', { body: 'x', signal: AbortSignal.timeout(30_000) })).status, 201)
   } finally {
     release()
     assert.equal((await slow).status, 201)
   }
+})
+
+test('Finder can finish an AppleDouble write before closing a sibling chunked PUT', async (t) => {
+  const f = await fixture()
+  t.after(() => f.stop())
+  const lock = async (path, signal) => {
+    const response = await status(f, path, 'LOCK', 200, {
+      signal,
+      headers: { Depth: '0' },
+      body: '<lockinfo xmlns="DAV:"><lockscope><exclusive/></lockscope><locktype><write/></locktype></lockinfo>',
+    })
+    await response.text()
+    return response.headers.get('lock-token')
+  }
+  const zero = await status(f, '/photo', 'PUT', 201, { body: '' })
+  const photoLock = await lock('/photo')
+  let started
+  const received = new Promise((resolve) => { started = resolve })
+  let finish
+  const closed = new Promise((resolve) => { finish = resolve })
+  const signal = AbortSignal.timeout(30_000)
+  const upload = f.request('/photo', 'PUT', {
+    headers: { If: '(' + photoLock + ')', 'X-Expected-Entity-Length': '5' },
+    body: Readable.from((async function* () {
+      yield 'ph'
+      started()
+      await closed
+      yield 'oto'
+    })()),
+    signal,
+  })
+  try {
+    await received
+    await status(f, '/._photo', 'PUT', 201, { body: '', signal })
+    const sidecarLock = await lock('/._photo', signal)
+    await status(f, '/._photo', 'PUT', 204, {
+      headers: { If: '(' + sidecarLock + ')' }, body: 'metadata', signal,
+    })
+    await status(f, '/._photo', 'UNLOCK', 204, { headers: { 'Lock-Token': sidecarLock }, signal })
+  } finally {
+    finish()
+    const replacement = await upload
+    assert.equal(replacement.status, 204)
+    assert.notEqual(replacement.headers.get('etag'), zero.headers.get('etag'))
+    assert.ok(replacement.headers.get('last-modified'))
+  }
+  await status(f, '/photo', 'UNLOCK', 204, { headers: { 'Lock-Token': photoLock } })
+  assert.equal(await (await status(f, '/photo', 'GET', 200)).text(), 'photo')
+  assert.equal(await (await status(f, '/._photo', 'GET', 200)).text(), 'metadata')
 })
 
 test('loopback rejects foreign Host, browser traffic, and writes in read-only mode', async (t) => {

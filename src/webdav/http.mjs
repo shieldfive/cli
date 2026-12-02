@@ -164,9 +164,8 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
   const methods = [...READ_METHODS, ...(readOnly ? [] : WRITE_METHODS)]
   const locks = createLocks(href)
   let active = 0
-  let writing = Promise.resolve()
   let replacing = Promise.resolve()
-  const putting = new Map()
+  const writes = new Set()
 
   async function find(parts) {
     let entry = vault.root
@@ -373,7 +372,12 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
       case 'PUT': {
         if (entry?.folder) throw new DavError(405)
         if (req.headers['content-range']) throw new DavError(400)
-        let size = req.headers['content-length'] === undefined ? null : Number(req.headers['content-length'])
+        // macOS may provide the plaintext size separately from HTTP framing
+        // when it streams a Finder upload with chunked transfer encoding.
+        const declared = req.headers['content-length'] ??
+          (req.headers['transfer-encoding'] ? req.headers['x-expected-entity-length'] : undefined)
+        if (declared !== undefined && !/^\d+$/.test(declared)) throw new DavError(400)
+        let size = declared === undefined ? null : Number(declared)
         if (size !== null && (!Number.isSafeInteger(size) || size < 0 || size > MAX_PUT)) throw new DavError(413)
         const body = req.iterator({ destroyOnReturn: false })
         const spool = size === null ? await spoolBody(body, signal, MAX_PUT) : null
@@ -385,6 +389,8 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
             replacing = current.catch(() => {})
             await current
           }
+          res.setHeader('ETag', etag(staged))
+          if (Number.isFinite(staged.mtime)) res.setHeader('Last-Modified', new Date(staged.mtime).toUTCString())
           res.statusCode = entry ? 204 : 201
         } finally {
           await spool?.close()
@@ -450,9 +456,10 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
 
     if (WRITE_METHODS.includes(req.method)) {
       if (req.method === 'MKCOL' && parts.length) {
-        // rclone opens an existing parent before many PUTs. A redundant
-        // MKCOL can be answered without draining uploads in that directory.
-        await writing
+        // rclone opens an existing parent before many PUTs.
+        await Promise.all([...writes].filter(({ paths }) =>
+          paths.some((path) => equalParts(parts, path) || below(parts, path)),
+        ).map(({ settled }) => settled))
         signal.throwIfAborted()
         const existing = await find(parts)
         if (existing) {
@@ -461,23 +468,21 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
           throw new DavError(405)
         }
       }
-      const write = () => handleWrite(req, res, parts, signal)
-      // Independent PUTs can share session and completion requests. Ancestor
-      // changes and DAV locks run between groups, and the same path stays FIFO.
-      if (req.method === 'PUT') {
-        const path = href(parts)
-        const current = Promise.all([writing, putting.get(path)]).then(write)
-        const settled = current.catch(() => {})
-        putting.set(path, settled)
-        try {
-          return await current
-        } finally {
-          if (putting.get(path) === settled) putting.delete(path)
-        }
+      const paths = [parts]
+      if (req.method === 'MOVE' || req.method === 'COPY') paths.push(destination(h.destination, authority))
+      // Finder can lock and write an AppleDouble sibling before closing the
+      // main file's streamed PUT. Order only intersecting paths and subtrees.
+      const waits = [...writes].filter(({ paths: pending }) =>
+        paths.some((a) => pending.some((b) => equalParts(a, b) || below(a, b) || below(b, a))),
+      ).map(({ settled }) => settled)
+      const current = Promise.all(waits).then(() => handleWrite(req, res, parts, signal))
+      const write = { paths, settled: current.catch(() => {}) }
+      writes.add(write)
+      try {
+        return await current
+      } finally {
+        writes.delete(write)
       }
-      const current = Promise.all([writing, ...putting.values()]).then(write)
-      writing = current.catch(() => {})
-      return current
     }
 
     await checkDavIf(req, parts)

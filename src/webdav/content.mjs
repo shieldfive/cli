@@ -108,8 +108,9 @@ const FRAME_OVERHEAD = 20 // four-byte frame length plus 16-byte AEAD tag
 const MAX_CIPHER_CHUNK = 16 * 1024 * 1024
 const HEADER_PROBE = 1741
 
-export async function openBody({ readRange, cipherSize, size, id, key, getSecret }) {
-  const parsed = parseHeader(await readRange(0, Math.min(cipherSize, HEADER_PROBE) - 1))
+export async function openBody({ readRange, cacheVerifiedRange = () => {}, cipherSize, size, id, key, getSecret }) {
+  const header = await readRange(0, Math.min(cipherSize, HEADER_PROBE) - 1)
+  const parsed = parseHeader(header)
   const { suite, fileId, chunkSize, totalChunks, plaintextSize, headerLength, suitePayload } = parsed
   const codec = suite === 3 ? pq : suite === 1 ? aes : null
   if (!codec) throw new DavError(501)
@@ -123,6 +124,7 @@ export async function openBody({ readRange, cipherSize, size, id, key, getSecret
   let context
   try {
     await verifyHeaderMac(parsed, macKey)
+    cacheVerifiedRange(0, header)
     context = await codec.createChunkContext(macKey, fileId, totalChunks)
   } finally {
     if (macKey !== key) macKey.fill(0)
@@ -139,6 +141,7 @@ export async function openBody({ readRange, cipherSize, size, id, key, getSecret
         const frame = await readRange(cipherOffset, cipherOffset + plainLength + FRAME_OVERHEAD - 1)
         if (frame.readUInt32BE(0) !== plainLength + 16) throw new DavError(502)
         const chunk = await codec.decryptChunk(context, index, frame.subarray(4))
+        cacheVerifiedRange(cipherOffset, frame)
         yield chunk.subarray(Math.max(0, start - offset), Math.min(plainLength, end - offset + 1))
       }
     },

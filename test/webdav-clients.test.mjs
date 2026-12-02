@@ -12,7 +12,7 @@ import { fixture } from './helpers/webdav.mjs'
 const run = promisify(execFile)
 
 test('rclone webdav vendor=other uploads, syncs, checks and copies back by value', {
-  skip: !process.env.SF_TEST_RCLONE, timeout: 180_000,
+  skip: !process.env.SF_TEST_RCLONE, timeout: 600_000,
 }, async (t) => {
   const f = await fixture()
   t.after(() => f.stop())
@@ -28,11 +28,12 @@ test('rclone webdav vendor=other uploads, syncs, checks and copies back by value
     '[dav]', 'type = webdav', 'vendor = other', `url = ${f.url}`,
     `user = ${f.username}`, `pass = ${obscured.trim()}`, '',
   ].join('\n'), { mode: 0o600 })
-  const rclone = (...args) => run('rclone', ['--config', config, ...args], { timeout: 60_000 })
+  const rclone = (...args) => run('rclone', ['--config', config, ...args], { timeout: 180_000 })
+  const largeMiB = process.env.SF_TEST_RCLONE_NFS ? 50 : 6
   const names = ['zero', 'résumé 日本語', 'sub/large.mp4']
   for (let i = 0; i < 16; i++) names.push(`sub/small-${i}`)
   for (const [i, name] of names.entries()) {
-    await writeFile(join(src, name), randomBytes(i === 2 ? 6 * 1024 * 1024 : i * 19))
+    await writeFile(join(src, name), randomBytes(i === 2 ? largeMiB * 1024 * 1024 : i * 19))
   }
   await rclone('copy', src, 'dav:roundtrip')
   await writeFile(join(src, 'sub/small-5'), 'replacement with a different size')
@@ -49,13 +50,13 @@ test('rclone webdav vendor=other uploads, syncs, checks and copies back by value
     const mount = join(directory, 'mount')
     await mkdir(mount)
     try {
-      await rclone('nfsmount', 'dav:roundtrip', mount, '--read-only', '--vfs-cache-mode', 'off',
+      await rclone('nfsmount', 'dav:roundtrip', mount, '--read-only', '--vfs-cache-mode', 'full', '--cache-dir', join(directory, 'cache'),
         '--addr', '127.0.0.1:0', '--daemon', '--daemon-wait', '3s')
       const { stdout: data } = await run('cat', [join(mount, 'sub/large.mp4')], {
-        encoding: 'buffer', timeout: 90_000, maxBuffer: 8 * 1024 * 1024,
+        encoding: 'buffer', timeout: 90_000, maxBuffer: 52 * 1024 * 1024,
       })
       assert.deepEqual(data, await readFile(join(src, 'sub/large.mp4')))
-      t.diagnostic('rclone nfsmount read returned the exact 6 MiB source')
+      t.diagnostic('rclone nfsmount read returned the exact 50 MiB source')
     } finally {
       await run('umount', ['-f', mount], { timeout: 10_000 }).catch(() => {})
     }
