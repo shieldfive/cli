@@ -64,3 +64,21 @@ test('invalid salt is refused before expensive derivation', async () => {
     await assert.rejects(deriveLoginSecret({ password, authSalt }), /Invalid secure sign-in salt/)
   }
 })
+
+test('salt connection timeout is retried once with a fresh deadline', async () => {
+  const signals = []
+  const result = await buildSignInCredentials({
+    apiBaseUrl: 'https://api.test', email: 'qa@example.test', password,
+    fetchImpl: async (url, { signal }) => {
+      assert.equal(url.pathname, '/api/auth/salt')
+      signals.push(signal)
+      if (signals.length === 1) {
+        throw new TypeError('fetch failed', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } })
+      }
+      return json({ authVersion: 2, authSalt: salt })
+    },
+  })
+  assert.deepEqual(result, { loginSecret: secret })
+  assert.equal(signals.length, 2)
+  assert.notEqual(signals[0], signals[1])
+})
