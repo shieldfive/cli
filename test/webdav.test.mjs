@@ -83,6 +83,30 @@ test('concurrent PUTs preserve the bytes at each destination', async (t) => {
   assert.equal(await result.text(), 'payload-9')
 })
 
+test('redundant MKCOL and a sibling PUT do not wait for a long upload', async (t) => {
+  let entered
+  let release
+  const started = new Promise((resolve) => { entered = resolve })
+  const held = new Promise((resolve) => { release = resolve })
+  const f = await fixture({ beforeSession: ({ sizeBytes }) => {
+    if (sizeBytes === 4) {
+      entered()
+      return held
+    }
+  } })
+  t.after(() => f.stop())
+  assert.equal((await f.request('/input', 'MKCOL')).status, 201)
+  const slow = f.request('/input/long', 'PUT', { body: 'hold' })
+  try {
+    await started
+    assert.equal((await f.request('/input', 'MKCOL', { signal: AbortSignal.timeout(2000) })).status, 405)
+    assert.equal((await f.request('/input/short', 'PUT', { body: 'x', signal: AbortSignal.timeout(2000) })).status, 201)
+  } finally {
+    release()
+    assert.equal((await slow).status, 201)
+  }
+})
+
 test('loopback rejects foreign Host, browser traffic, and writes in read-only mode', async (t) => {
   const f = await fixture({ readOnly: true })
   t.after(() => f.stop())

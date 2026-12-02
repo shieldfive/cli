@@ -449,6 +449,18 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
     const parts = pathParts(req.url)
 
     if (WRITE_METHODS.includes(req.method)) {
+      if (req.method === 'MKCOL' && parts.length) {
+        // rclone opens an existing parent before many PUTs. A redundant
+        // MKCOL can be answered without draining uploads in that directory.
+        await writing
+        signal.throwIfAborted()
+        const existing = await find(parts)
+        if (existing) {
+          checkConditions(req, existing)
+          requireLocks(parts, await checkDavIf(req, parts))
+          throw new DavError(405)
+        }
+      }
       const write = () => handleWrite(req, res, parts, signal)
       // Independent PUTs can share session and completion requests. Ancestor
       // changes and DAV locks run between groups, and the same path stays FIFO.
