@@ -12,7 +12,7 @@ import { fixture } from './helpers/webdav.mjs'
 const run = promisify(execFile)
 
 test('rclone webdav vendor=other uploads, syncs, checks and copies back by value', {
-  skip: !process.env.SF_TEST_RCLONE, timeout: 120_000,
+  skip: !process.env.SF_TEST_RCLONE, timeout: 180_000,
 }, async (t) => {
   const f = await fixture()
   t.after(() => f.stop())
@@ -45,6 +45,21 @@ test('rclone webdav vendor=other uploads, syncs, checks and copies back by value
     assert.equal(await checksum(join(src, name)), await checksum(join(dst, name)), name)
   }
   assert.ok(!(await readdir(join(dst, 'sub'))).includes('small-4'))
+  if (process.env.SF_TEST_RCLONE_NFS) {
+    const mount = join(directory, 'mount')
+    await mkdir(mount)
+    try {
+      await rclone('nfsmount', 'dav:roundtrip', mount, '--read-only', '--vfs-cache-mode', 'off',
+        '--addr', '127.0.0.1:0', '--daemon', '--daemon-wait', '3s')
+      const { stdout: data } = await run('cat', [join(mount, 'sub/large.mp4')], {
+        encoding: 'buffer', timeout: 90_000, maxBuffer: 8 * 1024 * 1024,
+      })
+      assert.deepEqual(data, await readFile(join(src, 'sub/large.mp4')))
+      t.diagnostic('rclone nfsmount read returned the exact 6 MiB source')
+    } finally {
+      await run('umount', ['-f', mount], { timeout: 10_000 }).catch(() => {})
+    }
+  }
 })
 
 test('litmus WebDAV suites', {
