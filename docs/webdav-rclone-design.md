@@ -32,6 +32,19 @@ Completed segments are authenticated and stored on the local disk. If the bridge
 
 The rclone integration uses its built-in WebDAV backend with vendor `other`. Native rclone support is deferred. Verification covers the loopback protocol and storage boundary, then local Supabase or staging, litmus, rclone transfer checks, and native OS mount clients. Record limits and unverified checks in the result.
 
+## Native mounts
+
+Use Finder’s Go → Connect to Server with the numeric loopback URL and listener
+credentials. For scripted macOS checks, pass a null mount URL to
+`NetFSMountURLSync` so NetFS selects and returns the volume under `/Volumes`.
+An explicit temporary mount URL returned `EINVAL` on macOS 27.0.1.
+
+Windows WebClient needs the WebDAV Redirector installed and its service
+running. The Blacksmith Windows Server 2025 job can check drive mapping when
+the runner image already has the redirector, or when it can be installed
+without a reboot. The isolated test job allows Basic authentication over
+HTTP for its loopback probe.
+
 ## Current implementation limits
 
 - Native mount clients may refuse HTTP Basic under local policy. DAV locks

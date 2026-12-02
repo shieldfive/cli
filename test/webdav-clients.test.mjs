@@ -93,7 +93,7 @@ test('Windows WebClient maps, writes, reads, and removes a native DAV drive', {
     $drive = 'W:'
     if (Test-Path "$drive\\") { throw "$drive is already allocated" }
     $target = '${target}'
-    & net.exe use $drive $target "/user:$env:SF_DAV_USER" $env:SF_DAV_PASSWORD /persistent:no
+    & net.exe use $drive $target $env:SF_DAV_PASSWORD "/user:$env:SF_DAV_USER" /persistent:no
     if ($LASTEXITCODE) { throw "net use failed with exit $LASTEXITCODE" }
     try {
       [IO.File]::WriteAllText("$drive\\${name}", '${contents}')

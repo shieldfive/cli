@@ -22,12 +22,19 @@ jobs:
           node-version: 22
           cache: npm
       - name: Enable WebClient on the ephemeral runner
+        id: webclient
         shell: powershell
         run: |
           if (-not (Get-Service WebClient -ErrorAction SilentlyContinue)) {
             $result = Install-WindowsFeature WebDAV-Redirector
-            if (-not $result.Success -or $result.RestartNeeded -eq 'Yes') {
-              throw "WebDAV-Redirector install: success=$($result.Success), restart=$($result.RestartNeeded)"
+            if (-not $result.Success) {
+              throw 'WebDAV-Redirector installation failed'
+            }
+            if ($result.RestartNeeded -eq 'Yes') {
+              $message = 'WebClient mount skipped. WebDAV-Redirector requires a reboot on this runner image.'
+              Write-Output "::notice::$message"
+              Add-Content $env:GITHUB_STEP_SUMMARY $message
+              exit 0
             }
           }
           $parameters = 'HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters'
@@ -38,7 +45,10 @@ jobs:
           } else {
             Start-Service WebClient
           }
-      - run: npm ci
-      - run: node --test test/webdav-clients.test.mjs
+          Add-Content $env:GITHUB_OUTPUT 'ready=true'
+      - if: steps.webclient.outputs.ready == 'true'
+        run: npm ci
+      - if: steps.webclient.outputs.ready == 'true'
+        run: node --test test/webdav-clients.test.mjs
         env:
           SF_TEST_WEBDAV_WEBCLIENT: '1'
