@@ -479,10 +479,30 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
         return res.end(depth === 'infinity' ? '<D:error xmlns:D="DAV:"><D:propfind-finite-depth/></D:error>' : undefined)
       }
       const props = await propRequest(req)
-      const entries = depth === '1' && entry.folder ? await vault.children(entry) : []
+      const beginMultiStatus = () => {
+        if (res.headersSent) return
+        res.writeHead(207, { 'Content-Type': 'application/xml; charset=utf-8' })
+        res.write('<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">')
+      }
+      let entries = []
+      if (depth === '1' && entry.folder) {
+        // Cold listings must decrypt and de-duplicate the complete directory
+        // before reporting children. Whitespace keeps the response active
+        // while preserving the ordered, duplicate-safe multistatus.
+        const heartbeat = setInterval(() => {
+          if (signal.aborted || res.writableNeedDrain) return
+          beginMultiStatus()
+          res.write('\n')
+        }, 20_000)
+        try {
+          entries = await vault.children(entry)
+          signal.throwIfAborted()
+        } finally {
+          clearInterval(heartbeat)
+        }
+      }
       const getProperties = await deadProperties.snapshot()
-      res.writeHead(207, { 'Content-Type': 'application/xml; charset=utf-8' })
-      res.write('<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">')
+      beginMultiStatus()
       res.write(propResponse(entry, parts, props, await getProperties(entry), readOnly ? null : locks))
       for (const [name, child] of entries) {
         signal.throwIfAborted()
