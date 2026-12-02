@@ -61,7 +61,7 @@ test('upload workers negotiate batching and receive their own session and finali
     calls.push({ path, payload })
     if (!payload.items) {
       return Response.json({ fileId: payload.clientUploadId }, {
-        headers: { 'X-ShieldFive-Upload-Batch': '5' },
+        headers: { 'X-ShieldFive-Upload-Batch': '5', 'X-ShieldFive-Upload-Batch-Max': '10' },
       })
     }
     if (path.endsWith('/create-upload-session')) {
@@ -77,16 +77,15 @@ test('upload workers negotiate batching and receive their own session and finali
   const batch = createUploadBatch(API, 'token')
   const create = (clientUploadId) => batch.createSession(JSON.stringify({ clientUploadId }), {})
   await create('first')
-  const sessions = await Promise.all([create('one'), create('two')])
-  assert.deepEqual(await Promise.all(sessions.map((response) => response.json())), [
-    { fileId: 'one' },
-    { fileId: 'two' },
-  ])
+  const ids = Array.from({ length: 10 }, (_, index) => 'file-' + index)
+  const sessions = await Promise.all(ids.map(create))
+  assert.deepEqual(await Promise.all(sessions.map((response) => response.json())),
+    ids.map((fileId) => ({ fileId })))
   const complete = (fileId) => batch.complete(JSON.stringify({ fileId }), {})
-  const finalizations = await Promise.all([complete('one'), complete('two')])
-  assert.deepEqual(finalizations.map(({ status }) => status), [200, 503])
+  const finalizations = await Promise.all(ids.map(complete))
+  assert.deepEqual(finalizations.map(({ status }) => status), [200, ...Array(9).fill(503)])
   assert.equal(finalizations[1].headers.get('Retry-After'), '2')
-  assert.deepEqual(calls.map(({ payload }) => payload.items?.length ?? 1), [1, 2, 2])
+  assert.deepEqual(calls.map(({ payload }) => payload.items?.length ?? 1), [1, 10, 10])
 })
 
 test('multipart push: parts, nonce sequencing, first-chunk proof, ciphertextHash, refresh', async () => {

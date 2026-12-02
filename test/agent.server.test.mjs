@@ -494,3 +494,31 @@ test('refuses to start without a refresh token for the stepped-up session', () =
     (e) => e.code === 'no_refresh_token',
   )
 })
+
+test('agent serves WebDAV without handing keys to the CLI and closes it on logout', async () => {
+  const h = await harness()
+  let onReady
+  const ready = new Promise((resolve) => { onReady = resolve })
+  const bridge = h.call('webdav', { port: 0, readOnly: true }, { onProgress: onReady })
+  try {
+    const report = await Promise.race([ready, bridge])
+    const match = /^WebDAV: (http:\/\/127\.0\.0\.1:\d+\/)\nCredentials file: (.+)$/.exec(report)
+    assert.ok(match)
+    const [, url, credentialFile] = match
+    const { username, password } = JSON.parse(await readFile(credentialFile))
+    assert.ok(!report.includes(password))
+    const { request: http } = await import('undici')
+    const { statusCode, body } = await http(url, {
+      method: 'OPTIONS',
+      headers: { Authorization: 'Basic ' + Buffer.from(username + ':' + password).toString('base64') },
+    })
+    await body.dump()
+    assert.equal(statusCode, 200)
+    await h.call('logout')
+    await bridge
+    await assert.rejects(http(url))
+    await assert.rejects(stat(credentialFile), { code: 'ENOENT' })
+  } finally {
+    await h.agent.stop('test', { revoke: false })
+  }
+})

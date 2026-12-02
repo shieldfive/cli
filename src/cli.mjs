@@ -47,6 +47,7 @@ function usage() {
       '                              earlier push made to the Bin [--dry-run] [--yes] [--delete]',
       '  sync <folder> [--watch]     upload new and changed files',
       '                              [--interval=<seconds>]  poll interval for --watch (default 5)',
+      '  serve webdav [--read-only]  serve your vault over loopback WebDAV [--port=<port>]',
       '  verify <file>...            report whether each file is safely in your vault',
       '  encrypt <folder>            encrypt each file locally, upload nothing',
       '  inspect <folder>            count a migration source recursively; upload nothing',
@@ -347,7 +348,7 @@ async function cmdLogin(flags) {
 
   process.stdout.write(
     `Logged in as ${email}. The agent (pid ${started.pid}) holds the session in memory ` +
-      `only and locks after ${idle.hours} h without an upload, sync or verify. ` +
+      `only and locks after ${idle.hours} h without activity. ` +
       'Run sf logout to end it.\n',
   )
 }
@@ -874,6 +875,54 @@ async function cmdSync(folder, { watch, intervalMs }, flags) {
   })
 }
 
+async function cmdWebDav(flags) {
+  const value = flags.port ?? '0'
+  if (typeof value !== 'string' || !/^\d+$/.test(value) || Number(value) > 65535) {
+    throw new Error('--port must be a number between 0 and 65535')
+  }
+  if (flags['read-only'] !== undefined && flags['read-only'] !== true) {
+    throw new Error('Use --read-only without a value')
+  }
+  if (Object.keys(flags).some((name) => !['port', 'read-only', 'allow-legacy-login'].includes(name))) {
+    throw new Error('Unsupported WebDAV flag')
+  }
+  const options = { port: Number(value), readOnly: flags['read-only'] === true }
+  const controller = new AbortController()
+  const signals = ['SIGINT', 'SIGTERM', ...(process.platform === 'win32' ? [] : ['SIGHUP'])]
+  const stop = () => controller.abort()
+  for (const signal of signals) process.on(signal, stop)
+  try {
+    const agent = await runningAgentWithWarning()
+    if (agent) {
+      if (!agent.webdav) throw new Error('Run sf logout and sf login to start the upgraded agent.')
+      const { request } = await import('./agent/client.mjs')
+      await request('webdav', options, {
+        timeoutMs: 0, signal: controller.signal, onProgress: (line) => stdout(`${line}\n`),
+      })
+      return
+    }
+
+    const cfg = readLiveConfig(flags)
+    const session = await authAndUnlock(cfg)
+    try {
+      const { createSessionTokens } = await import('./sync.mjs')
+      const { serveWebDav } = await import('./webdav/http.mjs')
+      await serveWebDav({
+        apiBaseUrl: cfg.apiBaseUrl, rootKey: session.rootKey,
+        accessToken: createSessionTokens({ ...session, refresh: session.refreshSession }),
+        ...options, signal: controller.signal,
+        onReady: ({ url, credentials }) => stdout(`WebDAV: ${url}\nCredentials file: ${credentials}\n`),
+      })
+    } finally {
+      session.rootKey.fill(0)
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) throw error
+  } finally {
+    for (const signal of signals) process.off(signal, stop)
+  }
+}
+
 const STATE_LABELS = {
   verified: 'backed up',
   missing: 'NOT confirmed',
@@ -972,6 +1021,9 @@ async function main() {
       watch: Boolean(flags.watch),
       intervalMs: Math.round(intervalSec * 1000),
     }, flags)
+  } else if (cmd === 'serve') {
+    if (folder !== 'webdav' || positionals.length !== 1) throw new Error('Usage: sf serve webdav [--read-only] [--port=<port>]')
+    await cmdWebDav(flags)
   } else if (cmd === 'verify') {
     await cmdVerify(positionals)
   } else {

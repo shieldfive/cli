@@ -9,6 +9,7 @@
 // derivation, so it is what the secret GoTrue holds was derived from. (The
 // vault KDF is different: the web keyring trims the vault password. See
 // src/unlock.mjs.)
+import { setTimeout as delay } from 'node:timers/promises'
 import { deriveMasterSecret } from './argon2.mjs'
 import { LegacyLoginRefusedError } from './authPin.mjs'
 
@@ -50,17 +51,34 @@ export async function deriveLoginSecret({ password, authSalt }) {
 export async function buildSignInCredentials({
   apiBaseUrl, email, password, fetchImpl = fetch, pinnedV2 = false, allowLegacyLogin = false,
 }) {
+  const saltUrl = new URL('/api/auth/salt', apiBaseUrl)
   let response
-  try {
-    response = await fetchImpl(new URL('/api/auth/salt', apiBaseUrl), {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ email }), signal: AbortSignal.timeout(30_000),
-    })
-  } catch {
-    throw new Error('Unable to prepare secure sign-in. Check your connection and try again.')
+  let body
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const signal = AbortSignal.timeout(30_000)
+    try {
+      response = await fetchImpl(saltUrl, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ email }), signal,
+      })
+      if (response.status === 429) break
+      body = await response.json().catch(error => {
+        if (signal.aborted) throw error
+        return null
+      })
+      break
+    } catch (error) {
+      const timedOut = signal.aborted || error?.name === 'TimeoutError' ||
+        ['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ETIMEDOUT']
+          .includes(error?.cause?.code)
+      if (!timedOut || attempt === 1) {
+        throw new Error('Unable to prepare secure sign-in. Check your connection and try again.')
+      }
+      response = undefined
+      await delay(500)
+    }
   }
   if (response.status === 429) throw new Error('Too many sign-in attempts. Try again shortly.')
-  const body = await response.json().catch(() => null)
   if (!response.ok || !body || ![1, 2].includes(body.authVersion) ||
       typeof body.authSalt !== 'string' || !body.authSalt) {
     throw new Error('Unable to prepare secure sign-in. Please try again.')

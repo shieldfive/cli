@@ -27,14 +27,13 @@ A long-running `sf agent`, in the style of `ssh-agent`.
   detached agent process. No password, token or key is written to disk.
 - The agent keeps the root key and the refresh token **in memory only** and
   listens on a Unix domain socket in a directory only the user can enter.
-- The socket protocol is **write-only with respect to the vault**. It can upload
-  a file and answer whether a local file is safely stored. It has no operation
-  that lists vault contents, downloads, decrypts, or returns key material, and
-  none will be added.
+- The socket controls uploads and verification and can start a credentialed
+  loopback WebDAV listener for the life of its control connection. The socket
+  does not send vault keys. See [the WebDAV design](webdav-rclone-design.md).
 - `sf logout` revokes the session server-side, overwrites the key buffers, and
   exits. `sf logout --everywhere` revokes every session on the account. The
   agent also locks itself after an idle period in which nothing was uploaded,
-  synced or verified; `status` does not count, so a prompt polling it cannot keep
+  synced, verified or accessed by WebDAV. A status poll does not keep
   the agent unlocked.
 - When the agent is unlocked, it takes priority over environment credentials.
   If both `SF_EMAIL` and `SF_PASSWORD` are set, the CLI displays the agent account
@@ -123,6 +122,7 @@ Newline-delimited JSON over the socket. One request, one response.
 | `status` | — | `{unlocked, account, idleLocksInSec}` |
 | `upload` | `{path}` | `{fileId, size, matchesFileNow}` |
 | `sync` | `{folder}` | `{uploaded, skipped, failed, changed, errors}` |
+| `webdav` | `{port, readOnly}` | progress event with the loopback URL and private credential-file path, followed by completion on listener close |
 | `verify` | `{paths}` (≤ 500) | per path: `verified` · `missing` · `changed_since_upload` · `not_in_ledger` · `unreadable` |
 | `lock` | — | `{locked, sessionRevoked, revokeStatus}` |
 | `logout` | `{everywhere}` | `{loggedOut, everywhere, sessionRevoked, revokeStatus}` |
@@ -165,7 +165,7 @@ confirming nothing answers on it.
 | The ShieldFive server | Unchanged. It sees ciphertext and, as before, a bearer token. The ledger MACs never leave the machine. |
 | Someone with the disk but not a running session (stolen laptop powered off, a backup, a disk image) | Gets the ledger: paths, sizes, times and unlinkable MACs. No key, no token, no password. Cannot add a record that the agent will accept. |
 | Another local user | Cannot enter the socket directory. |
-| Malware running as the user while the agent is unlocked | Can upload files into the vault and ask whether files are backed up. Cannot read, list, download or decrypt vault contents through the agent, and cannot extract the key through it. It can already read and delete the user's local files directly, so this grants nothing it lacked except a way to write into the vault. |
+| Malware running as the user while the agent is unlocked | Can ask the agent to start a local WebDAV listener and use it to access or change the unlocked vault. |
 | Malware running as the user that reads process memory | Out of scope. It can read the key from the agent, as it could from any process that ever unlocks the vault, including `sf sync` today. |
 
 ## Known limits

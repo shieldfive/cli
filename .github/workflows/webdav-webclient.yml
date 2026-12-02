@@ -1,0 +1,54 @@
+name: WebDAV WebClient
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/webdav-webclient.yml'
+      - 'src/webdav/**'
+      - 'src/upload.mjs'
+      - 'test/webdav-clients.test.mjs'
+      - 'test/helpers/webdav.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  webclient:
+    runs-on: blacksmith-2vcpu-windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: npm
+      - name: Enable WebClient on the ephemeral runner
+        id: webclient
+        shell: powershell
+        run: |
+          if (-not (Get-Service WebClient -ErrorAction SilentlyContinue)) {
+            $result = Install-WindowsFeature WebDAV-Redirector
+            if (-not $result.Success) {
+              throw 'WebDAV-Redirector installation failed'
+            }
+            if ($result.RestartNeeded -eq 'Yes') {
+              $message = 'WebClient mount skipped. WebDAV-Redirector requires a reboot on this runner image.'
+              Write-Output "::notice::$message"
+              Add-Content $env:GITHUB_STEP_SUMMARY $message
+              exit 0
+            }
+          }
+          $parameters = 'HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters'
+          Set-ItemProperty $parameters BasicAuthLevel 2 -Type DWord
+          Set-Service WebClient -StartupType Manual
+          if ((Get-Service WebClient).Status -eq 'Running') {
+            Restart-Service WebClient
+          } else {
+            Start-Service WebClient
+          }
+          Add-Content $env:GITHUB_OUTPUT 'ready=true'
+      - if: steps.webclient.outputs.ready == 'true'
+        run: npm ci
+      - if: steps.webclient.outputs.ready == 'true'
+        run: node --test test/webdav-clients.test.mjs
+        env:
+          SF_TEST_WEBDAV_WEBCLIENT: '1'
