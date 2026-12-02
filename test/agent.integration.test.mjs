@@ -57,7 +57,7 @@ test('the agent runs as a separate process; status, verify and logout reach it',
         calls.logout.push(req.headers.authorization)
         return res.writeHead(204).end()
       }
-      if (req.url === '/api/folders/tree') {
+      if (req.url.split('?')[0] === '/api/folders/tree') {
         return res.writeHead(200, { 'content-type': 'application/json' }).end('{"tree":[]}')
       }
       if (req.url === '/api/folders/create') {

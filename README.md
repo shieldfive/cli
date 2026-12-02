@@ -105,12 +105,20 @@ sf status                                    is an agent running, and for which 
 sf logout [--everywhere]                     revoke the session and stop the agent; --everywhere signs out every device
 sf push <folder> [--include-dotfiles]        copy a whole folder tree into a new vault folder; rerun to resume
                  [--media] [--no-thumbnails] into Media instead; skip encrypted previews
+sf names [--migrate] [--count-only]          list encrypted-vault names locally (server opt-in)
 sf doctor                                    check API, clock, and storage connectivity
 sf sync <folder> [--watch] [--interval=N]    upload new/changed files; --watch keeps a poll loop (N seconds, default 5)
 sf verify <file>...                          report whether each file is safely stored in your vault
 sf encrypt <folder>                          encrypt each file locally, upload nothing (no account needed)
 sf inspect <folder>                          read-only recursive migration inventory; upload nothing
 ```
+
+`sf names` uses `SF_EMAIL` and `SF_PASSWORD` to sign in and unlock the vault.
+With the server flag enabled for the account, it emits a JSON line per file or
+folder and writes totals to stderr. Use `--count-only` for totals without
+plaintext names. Pass `--folder=<uuid>` to list only that folder’s direct files.
+`--migrate` adds row-bound v7 sidecars for readable v4 and v6
+names and preserves the legacy ciphertext. Rerunning resumes missing sidecars.
 
 `sf push` and `sf sync` pick the direct or multipart upload path automatically
 from the file size. Symlinks are never followed (files are opened with

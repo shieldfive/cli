@@ -22,11 +22,12 @@ import { lstat, mkdir, open, readdir, readFile, rename } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 
-import { decryptName, parseNameEnvelope } from '@shieldfive/crypto/vault'
+import { decryptStoredName } from './names.mjs'
+export { decryptStoredName } from './names.mjs'
 
 import { _internals, defaultStatePath } from './migrate.mjs'
 import { makeThumbnail, mediaKindOf, thumbnailFields, thumbnailSupport } from './thumbnail.mjs'
-import { base64ToBytes, bytesToBase64, decryptMetadataV4, unwrapKeyB64 } from './uploadCrypto.mjs'
+import { base64ToBytes, bytesToBase64, unwrapKeyB64 } from './uploadCrypto.mjs'
 
 const { apiJson, flattenTree, folderKeyFor, withRetry } = _internals
 const LIST_PAGE = 100
@@ -58,20 +59,6 @@ async function saveDone(path, account, done) {
   await rename(tmp, path)
 }
 
-// A stored name: v6 envelope (CLI, current apps) bound to the row, else the
-// older v4 JSON payload under the root key. null if neither opens.
-export async function decryptStoredName(stored, parentKeyB64, rootKeyB64, rowId) {
-  if (typeof stored !== 'string') return null
-  try {
-    return await decryptName({ envelope: parseNameEnvelope(stored), folderKey: base64ToBytes(parentKeyB64), rowId })
-  } catch {}
-  try {
-    const payload = JSON.parse(stored)
-    if (payload?.v === 4) return decryptMetadataV4(payload, rootKeyB64)
-  } catch {}
-  return null
-}
-
 // Local directory entries by NFC name (push stored names in NFC; a macOS disk
 // may hold them decomposed).
 async function localEntries(dir) {
@@ -89,7 +76,7 @@ async function localEntries(dir) {
 async function* listFolderFiles({ apiBaseUrl, accessToken, folderId }) {
   let cursor = null
   for (;;) {
-    const q = new URLSearchParams({ limit: String(LIST_PAGE) })
+    const q = new URLSearchParams({ limit: String(LIST_PAGE), nameV7: '1' })
     if (folderId) q.set('folderId', folderId)
     if (cursor) q.set('cursor', cursor)
     const res = await withRetry(() => apiJson(apiBaseUrl, accessToken, `/api/files?${q}`))
@@ -107,7 +94,7 @@ export async function findVaultRoot({ source, media, vaultFolder, byId, rootKeyB
     return m
   }
   const nameOf = async (n) =>
-    decryptStoredName(n.name, n.parent_id ? folderKeyFor(n.parent_id, byId, rootKeyB64, keyCache) : rootKeyB64, rootKeyB64, n.id)
+    decryptStoredName(n.name, n.parent_id ? folderKeyFor(n.parent_id, byId, rootKeyB64, keyCache) : rootKeyB64, rootKeyB64, n.id, n.name_v7)
   if (vaultFolder) {
     let level = roots
     let node = null
@@ -142,7 +129,7 @@ export async function findVaultRoot({ source, media, vaultFolder, byId, rootKeyB
 export async function planBackfill({ source, apiBaseUrl, accessToken, rootKey, account, media = false, vaultFolder = null, status = () => {} }) {
   source = resolve(source)
   const rootKeyB64 = bytesToBase64(rootKey)
-  const tree = await withRetry(() => apiJson(apiBaseUrl, accessToken, '/api/folders/tree'))
+  const tree = await withRetry(() => apiJson(apiBaseUrl, accessToken, '/api/folders/tree?nameV7=1'))
   const byId = flattenTree(tree.tree)
   const keyCache = new Map()
   const root = await findVaultRoot({ source, media, vaultFolder, byId, rootKeyB64, keyCache, account })
@@ -156,7 +143,7 @@ export async function planBackfill({ source, apiBaseUrl, accessToken, rootKey, a
     const local = await localEntries(dir)
     for await (const f of listFolderFiles({ apiBaseUrl, accessToken, folderId: node.id })) {
       counts.vaultFiles += 1
-      const name = await decryptStoredName(f.name, key, rootKeyB64, f.id)
+      const name = await decryptStoredName(f.name, key, rootKeyB64, f.id, f.name_v7)
       if (name === null) {
         counts.unreadableName += 1
         continue
@@ -184,7 +171,7 @@ export async function planBackfill({ source, apiBaseUrl, accessToken, rootKey, a
     }
     for (const child of byId.values()) {
       if (child.parent_id !== node.id || child.is_bin) continue
-      const childName = await decryptStoredName(child.name, key, rootKeyB64, child.id)
+      const childName = await decryptStoredName(child.name, key, rootKeyB64, child.id, child.name_v7)
       const localChild = childName ? local.get(childName.normalize('NFC')) : null
       if (localChild) queue.push({ node: child, dir: join(dir, localChild) })
     }
