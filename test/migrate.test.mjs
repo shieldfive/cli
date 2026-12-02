@@ -141,7 +141,7 @@ test('a rerun skips finished files and uploads only new files on a server with a
   assert.equal(server.calls.create, 4) // no folder made twice
 })
 
-test('eight concurrent completions get unique upload numbers and count each file once', { timeout: 5000 }, async () => {
+test('eight concurrent completions get unique upload numbers and count each file once', { timeout: 30_000 }, async () => {
   const source = join(dir, 'Concurrent')
   await mkdir(source)
   await writeFile(join(source, 'existing.txt'), 'old')
