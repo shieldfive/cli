@@ -24,11 +24,12 @@ export async function decryptStoredName(stored, parentKeyB64, rootKeyB64, rowId,
   return null
 }
 
-async function* pages(request, kind) {
+async function* pages(request, kind, folderId) {
   let cursor
   do {
     const params = new URLSearchParams({ kind })
     if (cursor) params.set('cursor', cursor)
+    if (folderId) params.set('folderId', folderId)
     const page = await request(`${ENDPOINT}?${params}`)
     if (page.enabled !== true) throw new Error('Vault name listing is disabled for this account')
     yield page.rows
@@ -36,7 +37,7 @@ async function* pages(request, kind) {
   } while (cursor)
 }
 
-export async function runNames({ apiBaseUrl, accessToken, rootKey, migrate = false, output }) {
+export async function runNames({ apiBaseUrl, accessToken, rootKey, folderId, migrate = false, output }) {
   const request = (path, options) => withRetry(() => apiJson(apiBaseUrl, accessToken, path, options))
   const folders = new Map()
   for await (const page of pages(request, 'folder')) {
@@ -87,15 +88,19 @@ export async function runNames({ apiBaseUrl, accessToken, rootKey, migrate = fal
     }
   }
 
-  let folderPage = []
-  for (const row of folders.values()) {
-    folderPage.push(row)
-    if (folderPage.length === 1000) {
-      await processPage('folder', folderPage)
-      folderPage = []
+  if (folderId) {
+    if (!folders.has(folderId)) throw new Error('Vault folder not found')
+  } else {
+    let folderPage = []
+    for (const row of folders.values()) {
+      folderPage.push(row)
+      if (folderPage.length === 1000) {
+        await processPage('folder', folderPage)
+        folderPage = []
+      }
     }
+    await processPage('folder', folderPage)
   }
-  await processPage('folder', folderPage)
-  for await (const page of pages(request, 'file')) await processPage('file', page)
+  for await (const page of pages(request, 'file', folderId)) await processPage('file', page)
   return summary
 }

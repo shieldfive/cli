@@ -116,7 +116,8 @@ sf inspect <folder>                          read-only recursive migration inven
 `sf names` uses `SF_EMAIL` and `SF_PASSWORD` to sign in and unlock the vault.
 With the server flag enabled for the account, it emits a JSON line per file or
 folder and writes totals to stderr. Use `--count-only` for totals without
-plaintext names. `--migrate` adds row-bound v7 sidecars for readable v4 and v6
+plaintext names. Pass `--folder=<uuid>` to list only that folder’s direct files.
+`--migrate` adds row-bound v7 sidecars for readable v4 and v6
 names and preserves the legacy ciphertext. Rerunning resumes missing sidecars.
 
 `sf push` and `sf sync` pick the direct or multipart upload path automatically
