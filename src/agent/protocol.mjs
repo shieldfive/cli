@@ -3,15 +3,13 @@
 // Newline-delimited JSON over a Unix domain socket: one request line, one
 // response line.
 //
-// The operation list is an allowlist and it is deliberately short. There is no
-// operation that lists vault contents, downloads, decrypts, or returns key
-// material, and adding one would change what a process that can reach the
-// socket is able to do. A test pins the list so that change cannot happen by
-// accident.
+// The operation list is an allowlist and it is deliberately short. The WebDAV operation starts a credentialed loopback
+// listener for the lifetime of the control connection. The socket protocol
+// never returns vault keys.
 
 import { isAbsolute } from 'node:path'
 
-export const OPS = Object.freeze(['status', 'doctor', 'upload', 'sync', 'push', 'tidy', 'thumbnails', 'verify', 'lock', 'logout'])
+export const OPS = Object.freeze(['status', 'doctor', 'upload', 'sync', 'push', 'tidy', 'thumbnails', 'verify', 'webdav', 'lock', 'logout'])
 const OP_SET = new Set(OPS)
 
 export const MAX_LINE_BYTES = 1_000_000
@@ -132,6 +130,11 @@ export function parseRequest(line) {
           ...(args.progress === true ? { progress: true } : {}),
         },
       }
+    case 'webdav':
+      if (!Number.isInteger(args.port) || args.port < 0 || args.port > 65535) {
+        throw new ProtocolError('bad_request', 'WebDAV port must be between 0 and 65535.')
+      }
+      return { id, op, args: { port: args.port, readOnly: args.readOnly === true, progress: true } }
     case 'verify': {
       if (!Array.isArray(args.paths) || args.paths.length === 0) {
         throw new ProtocolError('bad_request', 'paths must be a non-empty array.')

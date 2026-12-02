@@ -13,3 +13,34 @@ PUT with a declared length streams into the existing row-bound encrypted upload 
 MKCOL creates a wrapped folder key and encrypted row-bound name. MOVE and trash operations rewrap the existing row key to the destination parent. COPY downloads and re-encrypts locally under a new row and key. Overwrites using separate vault requests cannot provide a cross-client transaction. Target replacement requires special care to retain recoverable prior content. The existing upload protocol seals the final plaintext length in the header and ordinary DAV clients replay an interrupted PUT from byte zero. True restart resume needs both a durable encrypted transfer protocol and a replay or offset contract with the DAV client.
 
 The rclone integration uses its built-in WebDAV backend with vendor `other`. Native rclone support is deferred. Verification covers the loopback protocol and storage boundary, then local Supabase or staging, litmus, rclone transfer checks, and native OS mount clients. Record limits and unverified checks in the result.
+
+## Current implementation limits
+
+- The DAV listener implements the requested file methods and finite Depth
+  PROPFIND. It provides live properties, but has no DAV locking or persistent
+  dead properties. Native mount clients may choose read-only mode or refuse an
+  HTTP/Basic mount under their local policy.
+- Seekable reads support framed suites 0x01 and 0x03 with a known plaintext size.
+  Clients requesting several ranges in one header receive the full file.
+  A configured ciphertext download edge is required. The bridge authenticates
+  the header and each chunk before passing its bytes to the client.
+- Cold directory reads are limited by existing API quotas and by Argon2id for
+  each encrypted name. Paging bounds individual backend responses. The memory
+  cache reuses decoded names for unchanged rows on refresh. The implementation
+  has no durable encrypted catalog to accelerate a cold 100,000-entry listing.
+- Source filesystem mtimes are not preserved by generic DAV PUT. File mtime
+  comes from the creation timestamp encoded in new row IDs, with a fallback to
+  the server-side creation timestamp for older rows. Folder mtime comes from
+  vault metadata. A file's immutable vault ID provides a stable ETag across
+  MOVE and a new ETag after replacement.
+- Overwrite creates an encrypted staging row first, then moves the old row to
+  the Bin and renames the staging row. If the last step fails, the old row is
+  recoverable from the Bin and the new row retains its temporary vault name.
+  Concurrent changes made outside the bridge and ambiguous remote outcomes
+  require reconciliation.
+- Anyone who can access the unlocked agent socket can start a bridge with
+  vault access. The bridge does not expand that access to another interface.
+  WebDAV credentials are kept in a private local file for the connection and
+  are never included in the agent or CLI status output. Operating-system crash
+  dumps, privileged local processes, and plaintext caches created by DAV
+  clients sit outside the bridge boundary.

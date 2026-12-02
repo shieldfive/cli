@@ -107,6 +107,7 @@ sf push <folder> [--include-dotfiles]        copy a whole folder tree into a new
                  [--media] [--no-thumbnails] into Media instead; skip encrypted previews
 sf doctor                                    check API, clock, and storage connectivity
 sf sync <folder> [--watch] [--interval=N]    upload new/changed files; --watch keeps a poll loop (N seconds, default 5)
+sf serve webdav [--read-only] [--port=N]    serve the unlocked vault on IPv4 loopback
 sf verify <file>...                          report whether each file is safely stored in your vault
 sf encrypt <folder>                          encrypt each file locally, upload nothing (no account needed)
 sf inspect <folder>                          read-only recursive migration inventory; upload nothing
@@ -299,6 +300,52 @@ command exits 0 only when every file is in the vault. Uploads do not count
 toward your monthly download allowance. `sf push` copies once; it does not keep
 the folder in sync afterwards.
 
+## WebDAV and rclone access
+
+From a CLI build with WebDAV support, run `sf login` and then start the bridge.
+
+```sh
+sf serve webdav --port=8765 --read-only
+```
+
+The command prints the loopback URL and a path to a private JSON file containing
+the session's username and password. Omit `--port` to let the OS choose a free
+port. Omit `--read-only` for uploads and changes. On platforms without an agent,
+`sf serve webdav` uses the existing environment-based CLI sign-in.
+
+In `rclone config`, create a remote named `shieldfive` with these settings:
+
+| Setting | Value |
+|---|---|
+| Type | `webdav` |
+| URL | The printed URL, for example `http://127.0.0.1:8765/` |
+| Vendor | `other` |
+| User and password | The values in the printed credentials file |
+
+Use the next session's credentials after restarting the bridge. Keep the remote
+config private and run rclone and the bridge on the same machine.
+
+```sh
+rclone lsf shieldfive:
+rclone copy shieldfive:Photos ./photos
+rclone check --download shieldfive:Photos ./photos
+rclone mount shieldfive: ~/shieldfive-mount --read-only --vfs-cache-mode off
+```
+
+`rclone mount` requires the platform's filesystem driver and an empty mount
+directory. For writes, start the bridge without `--read-only`. `rclone sync`
+can delete destination files, so use `--dry-run` when checking a sync command.
+WebDAV deletion moves vault entries to the Bin. The generic WebDAV backend does
+not report remote hashes, so use `--download` for a content check.
+
+The bridge decrypts data on your computer and speaks plain HTTP over
+`127.0.0.1`. Its ephemeral credentials grant access to the mount, so keep them
+on this computer. The bridge performs no plaintext disk staging. DAV clients
+and the OS may maintain their own local caches. Stop the foreground command
+when finished. File reads require the ShieldFive ciphertext download edge.
+Interrupted PUTs are replayed from the beginning. See the [design and remaining
+compatibility limits](docs/webdav-rclone-design.md).
+
 ## What the agent can and cannot do
 
 The agent keeps two things in memory: your signed-in session and your unlocked
@@ -307,11 +354,10 @@ vault key. Neither is written to disk. It listens on a Unix socket in
 if that directory is a symlink, owned by someone else or open to other users.
 Only one agent runs at a time.
 
-It accepts six requests: `status`, `upload`, `sync`, `verify`, `lock` and
-`logout`. It cannot list what is in your vault, download a file, decrypt
-anything, or hand out the key, because there is no request for any of those. A
-process that reaches the socket can put files into your vault and ask whether
-files are backed up. It cannot read your vault through the agent.
+The socket never returns the vault key. A process with access to the socket
+can request a WebDAV listener while the agent is unlocked. Treat access to the
+socket and to the bridge credentials as access to the vault. The listener
+closes when its foreground command disconnects or when the agent locks.
 
 Uploads are recorded in `~/.shieldfive/ledger/<account>.jsonl`: the path, size,
 time, vault file id, and an HMAC of the bytes that were actually encrypted, under
@@ -336,7 +382,7 @@ or size. The other answers:
 `no upload record` does not mean the file is missing from your vault. Do not
 delete anything on the strength of that answer.
 
-The agent locks itself after 8 hours without an upload, sync or verify
+The agent locks itself after 8 hours without activity
 (`sf login --idle=<hours>` to change it; `sf status` does not count). Locking and
 `sf logout` both overwrite the key in memory first and then sign the session out
 on the server. Sessions on ShieldFive do not expire on their own, so a session

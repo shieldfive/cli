@@ -1,7 +1,7 @@
 // ShieldFive CLI — the agent process.
 //
 // Holds one signed-in session and the unwrapped vault root key, in memory only,
-// and serves the write-only protocol in protocol.mjs on a Unix domain socket.
+// and serves the local control protocol in protocol.mjs on a Unix domain socket.
 // See docs/agent-design.md for why it exists and what it will never do.
 
 import { createHmac, randomUUID } from 'node:crypto'
@@ -116,6 +116,7 @@ export function createAgent({
   let inFlight = 0
   const activePushes = new Set()
   let stopping = null
+  let webdav = null
   let idleDeadline = 0
 
   function touch() {
@@ -324,6 +325,7 @@ export function createAgent({
           storageAddressFamilies: true,
           nativeDirectFallback: true,
           pushInventory: true,
+          webdav: true,
           account: session.userId,
           idleLocksInSec: Math.max(0, Math.round((idleDeadline - now()) / 1000)),
           pid: process.pid,
@@ -424,6 +426,26 @@ export function createAgent({
           k.fill(0)
         }
       }
+      case 'webdav': {
+        if (webdav) throw new AgentError('bridge_running', 'Stop the existing WebDAV bridge first.')
+        const controller = new AbortController()
+        webdav = controller
+        try {
+          const { serveWebDav } = await import('../webdav/http.mjs')
+          await serveWebDav({
+            apiBaseUrl: config.apiBaseUrl, accessToken, rootKey: key,
+            ...req.args, signal: AbortSignal.any([signal, controller.signal]),
+            onActivity: touch,
+            onReady: ({ url, credentials }) => {
+              touch()
+              progress?.(`WebDAV: ${url}\nCredentials file: ${credentials}`)
+            },
+          })
+        } finally {
+          webdav = null
+        }
+        return {}
+      }
       case 'verify': {
         const { entries } = await readEntries(ledgerFile, { ledgerKey })
         return classify(req.args.paths, { entries, ledgerKey, verifyFileIds, device })
@@ -466,7 +488,8 @@ export function createAgent({
         return reply(fail(req.id, 'locked', 'The agent is locked. Run sf login.'))
       }
 
-      inFlight++
+      const tracksInFlight = req.op !== 'webdav'
+      if (tracksInFlight) inFlight++
       let succeeded = false
       try {
         const controller = new AbortController()
@@ -479,7 +502,7 @@ export function createAgent({
       } catch (err) {
         reply(fail(req.id, err.storageFailure ? 'storage_failure' : (err.code ?? 'error'), err.message))
       } finally {
-        inFlight--
+        if (tracksInFlight) inFlight--
         if (!stopping && succeeded && USE_OPS.has(req.op)) touch()
       }
     })
@@ -563,6 +586,7 @@ export function createAgent({
       // server closes; nothing here deletes that path by name, because by the
       // time a slow revoke finishes a newer agent may be listening there.
       server?.close()
+      webdav?.abort()
 
       // Decryption material first, before anything touches the network, so a
       // revoke that hangs cannot keep the vault key alive while it waits. An

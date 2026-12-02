@@ -273,6 +273,7 @@ export async function createUploadSession({
   folderKey = null,
   thumbnail = null,
   takenAt = null,
+  beforeSession,
 }) {
   const rootKeyB64 = bytesToBase64(rootKey)
   // The parent's key: the root key at the vault root, else the folder's own
@@ -327,6 +328,7 @@ export async function createUploadSession({
   const auth = { refreshed: false }
   const body = await withUploadRetry(async () => {
     const operation = 'Create upload session'
+    beforeSession?.()
     const res = uploadBatch ? await uploadBatch.createSession(payload, auth) : await apiRequest({
       url: new URL(CREATE_SESSION_PATH, apiBaseUrl), accessToken, body: payload, operation, auth,
     })
@@ -336,7 +338,7 @@ export async function createUploadSession({
     })
     return json
   }, onRetry)
-  return { session: body, csk, nameEncryptedV6: JSON.stringify(nameEnvelopeV6) }
+  return { session: body, csk, cskEnvelope, nameEncryptedV6: JSON.stringify(nameEnvelopeV6) }
 }
 
 // Signed URLs name a single object or part. Keep the ciphertext unchanged
@@ -891,12 +893,6 @@ async function uploadFileAttempt({ uploadBatch, apiBaseUrl, accessToken, rootKey
     }
   }
   const assertSource = async () => assertOpenedSource(await lstat(path, { bigint: true }))
-  // Derived before anything is sent, so a vault whose identity cannot be
-  // derived fails before a session (and a pending row) exists.
-  const recipientPublicKey = await vaultMlKemPublicKey(rootKey)
-  if (size === 0 && !(await serverAcceptsEmptyFiles({ apiBaseUrl, accessToken }))) {
-    throw new EmptyFileUnsupportedError(name)
-  }
   // Not given (sync, the agent): make the encrypted preview here for photos and
   // videos. null means none. SF_NO_THUMBNAILS=1 turns it off everywhere.
   if (thumbnail === undefined) {
@@ -920,7 +916,30 @@ async function uploadFileAttempt({ uploadBatch, apiBaseUrl, accessToken, rootKey
       await handle.close()
     }
   }
-  const { session, csk, nameEncryptedV6 } = await timeUpload('session_create', () => createUploadSession({
+  return uploadSource({
+    uploadBatch, apiBaseUrl, accessToken, rootKey, name, size, onPartUploaded,
+    onRetry, beforeStorage, directUpload, rowId, folderId, folderKey, thumbnail,
+    takenAt, assertSource, chunks: (chunkSize) => readFileChunks(path, chunkSize, assertOpenedSource),
+    onPlaintextChunk,
+  })
+}
+
+export async function uploadStream(options) {
+  return uploadSource({ ...options, rowId: newRowBoundId(), includeEnvelope: true })
+}
+
+async function uploadSource({
+  uploadBatch, apiBaseUrl, accessToken, rootKey, name, size, onPartUploaded,
+  onRetry, beforeStorage, directUpload = {}, rowId, folderId, folderKey, thumbnail,
+  takenAt, assertSource, chunks, onPlaintextChunk, includeEnvelope, beforeSession,
+}) {
+  // Derived before anything is sent, so a vault whose identity cannot be
+  // derived fails before a session (and a pending row) exists.
+  const recipientPublicKey = await vaultMlKemPublicKey(rootKey)
+  if (size === 0 && !(await serverAcceptsEmptyFiles({ apiBaseUrl, accessToken }))) {
+    throw new EmptyFileUnsupportedError(name)
+  }
+  const { session, csk, cskEnvelope, nameEncryptedV6 } = await timeUpload('session_create', () => createUploadSession({
     uploadBatch,
     apiBaseUrl,
     accessToken,
@@ -933,6 +952,7 @@ async function uploadFileAttempt({ uploadBatch, apiBaseUrl, accessToken, rootKey
     folderKey,
     thumbnail,
     takenAt,
+    beforeSession,
   }))
   // From here on a pending row exists. Any failure before finalize answers
   // cancels it (see cancelUploadSession).
@@ -946,7 +966,7 @@ async function uploadFileAttempt({ uploadBatch, apiBaseUrl, accessToken, rootKey
         'The upload session returned an unexpected file ID. This ShieldFive server may be too old for this client.',
       )
     }
-    await sendUpload({ uploadBatch, apiBaseUrl, accessToken, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload, session, envelopeKey, recipientPublicKey, nameEncryptedV6, assertOpenedSource, assertSource })
+    await sendUpload({ uploadBatch, apiBaseUrl, accessToken, chunks, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload, session, envelopeKey, recipientPublicKey, nameEncryptedV6, assertSource })
   } catch (err) {
     if (err && typeof err === 'object') err.uploadRetriesExhausted = true
     if (err.storageFailure) onRetry?.(`${err.message}; cleaning up the upload session`)
@@ -958,16 +978,16 @@ async function uploadFileAttempt({ uploadBatch, apiBaseUrl, accessToken, rootKey
     envelopeKey.fill(0)
   }
 
-  return { fileId: session.fileId }
+  return { fileId: session.fileId, ...(includeEnvelope && { name: nameEncryptedV6, csk_wrapped: cskEnvelope.wrapped, csk_iv: cskEnvelope.iv }) }
 }
 
-async function sendUpload({ uploadBatch, apiBaseUrl, accessToken, path, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload, session, envelopeKey, recipientPublicKey, nameEncryptedV6, assertOpenedSource, assertSource }) {
+async function sendUpload({ uploadBatch, apiBaseUrl, accessToken, chunks, size, onPlaintextChunk, onPartUploaded, onRetry, beforeStorage, directUpload, session, envelopeKey, recipientPublicKey, nameEncryptedV6, assertSource }) {
   if (!session.proofKey) throw new Error('Upload session is missing its proof key.')
 
   // The server's v1 chunk size (5 MiB): each encrypted chunk is one storage part.
   const chunkSize = session.chunkSize ?? V1_CHUNK_SIZE
   async function* plaintextChunks() {
-    for await (const chunk of readFileChunks(path, chunkSize, assertOpenedSource)) {
+    for await (const chunk of chunks(chunkSize)) {
       onPlaintextChunk?.(chunk)
       yield chunk
     }
