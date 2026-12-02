@@ -522,7 +522,7 @@ export async function runPush({
   })()
 
   // Folders: resume into the ones recorded, create the rest.
-  const tree = await withRetry(() => apiJson(apiBaseUrl, accessToken, '/api/folders/tree'))
+  const tree = await withRetry(() => apiJson(apiBaseUrl, accessToken, '/api/folders/tree?nameV7=1'))
   const byId = flattenTree(tree.tree)
   const keyCache = new Map()
   const folderIds = new Map() // rel dir ('' = top) -> { id, key }
@@ -564,7 +564,7 @@ export async function runPush({
       for (const n of byId.values()) {
         if (n.parent_id !== parentId || n.is_bin || hashes.get(n.id) !== h) continue
         try {
-          if ((await decryptStoredName(n.name, parentKey, rootKeyB64, n.id))?.normalize('NFC') === want) return n
+          if ((await decryptStoredName(n.name, parentKey, rootKeyB64, n.id, n.name_v7))?.normalize('NFC') === want) return n
         } catch {}
       }
       return null
@@ -574,7 +574,7 @@ export async function runPush({
       for (const n of byId.values()) {
         if (n.parent_id !== parentId || n.is_bin) continue
         try {
-          const nm = (await decryptStoredName(n.name, parentKey, rootKeyB64, n.id))?.normalize('NFC')
+          const nm = (await decryptStoredName(n.name, parentKey, rootKeyB64, n.id, n.name_v7))?.normalize('NFC')
           if (nm && !names.has(nm)) names.set(nm, n)
         } catch {}
       }
@@ -815,13 +815,13 @@ export async function runPush({
       if (!indexed) {
         let cursor = null
         do {
-          const q = new URLSearchParams({ limit: '100', folderId: id })
+          const q = new URLSearchParams({ limit: '100', folderId: id, nameV7: '1' })
           if (cursor) q.set('cursor', cursor)
           const res = await withRetry(() => apiJson(apiBaseUrl, accessToken, `/api/files?${q}`))
           for (const v of res.files ?? []) {
             let nm = null
             try {
-              nm = await decryptStoredName(v.name, key, rootKeyB64, v.id)
+              nm = await decryptStoredName(v.name, key, rootKeyB64, v.id, v.name_v7)
             } catch {}
             if (nm && v.size_declared != null) vault.set(`${hashMetadataV4(nm.normalize('NFC').toLowerCase(), rootKeyB64)}\u0000${Number(v.size_declared)}`, v.id)
           }

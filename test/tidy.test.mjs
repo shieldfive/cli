@@ -19,7 +19,7 @@ function vault() {
   const folders = new Map()
   const files = new Map() // folderId -> count
   const keys = new Map()
-  const calls = { move: 0, del: 0, list: 0 }
+  const calls = { move: 0, del: 0, list: 0, withFiles: [] }
   const add = async (name, parent, extra = {}, { fast = false } = {}) => {
     const id = newRowBoundId()
     const key = generateRandomKeyB64()
@@ -52,7 +52,7 @@ function vault() {
       return json({ folders: [...folders.values()].map(({ id, parent_id, name_hash, is_bin, is_media }) => ({ id, parent_id, name_hash, is_bin, is_media })) })
     }
     if (u.pathname === '/api/folders/with-files' && srv.batched !== false) {
-      calls.withFiles = (calls.withFiles ?? 0) + 1
+      calls.withFiles.push(body.ids.length)
       return json({ withFiles: body.ids.filter((id) => (files.get(id) ?? 0) > 0) })
     }
     if (u.pathname === '/api/folders/create') {
@@ -192,18 +192,16 @@ test('10,000 folders are checked in a handful of batched calls, and --delete del
     const ea = await srv.add('@eaDir', y, {}, { fast: true })
     for (let i = 0; i < 199; i += 1) await srv.add(`IMG_${i}.jpg`, ea, {}, { fast: true })
   }
-  const t0 = Date.now()
   const s = await runTidy(opts({ apply: true, purge: true }))
-  const ms = Date.now() - t0
   assert.equal(s.empty, 50)
   assert.equal(s.emptyFolders, 10_000)
   assert.equal(s.purged, 50)
   assert.equal(srv.calls.list, 0)
-  assert.ok(srv.calls.withFiles <= 25, `withFiles calls ${srv.calls.withFiles}`)
+  // Scan 10,000 folders, then recheck them plus the temporary Bin container.
+  assert.deepEqual(srv.calls.withFiles, [...Array(20).fill(1000), 1])
+  assert.equal(srv.calls.move, 1)
   assert.equal(srv.calls.del, 1)
   assert.equal(srv.folders.size, 52) // Media, Bin, 50 real folders
-  assert.ok(ms < 20_000, `took ${ms} ms`)
-  console.log(`tidy over 10,000 folders: ${ms} ms`)
 })
 
 test('an older server without the index endpoints still works (decrypts names, per-folder checks)', async () => {
