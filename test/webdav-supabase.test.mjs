@@ -63,23 +63,38 @@ test('WebDAV directory metadata and trash against local ShieldFive and Supabase'
     return text
   }
 
+  async function readFolders() {
+    const endpoint = new URL('/rest/v1/folders', db)
+    endpoint.searchParams.set('select', 'id,name,parent_id,is_bin')
+    endpoint.searchParams.set('user_id', 'eq.' + id)
+    const result = await fetch(endpoint, { headers: admin, redirect: 'error' })
+    assert.equal(result.status, 200, 'read account folders from Supabase')
+    return result.json()
+  }
+
   const name = 'Test café 日本語'
   const path = '/' + encodeURIComponent(name)
   assert.doesNotMatch(await dav('/', 'PROPFIND', 207, { Depth: '1' }), /café/)
+  const before = new Set((await readFolders()).map((row) => row.id))
   await dav(path, 'MKCOL', 201)
   assert.match(await dav('/', 'PROPFIND', 207, { Depth: '1' }), /café 日本語/)
+  const createdFolders = (await readFolders()).filter((row) => !before.has(row.id) && !row.is_bin)
+  assert.equal(createdFolders.length, 1, 'one new persisted folder')
+  const [createdFolder] = createdFolders
+  assert.equal(createdFolder.parent_id, null)
   await dav(path, 'MOVE', 201, { Destination: url + 'renamed' })
+  const renamed = (await readFolders()).find((row) => row.id === createdFolder.id)
+  assert.ok(renamed, 'rename preserved the folder ID')
+  assert.equal(renamed.parent_id, null)
+  assert.notEqual(renamed.name, createdFolder.name, 'rename changed persisted metadata')
+  assert.match(await dav('/renamed', 'PROPFIND', 207, { Depth: '0' }), /renamed/)
   await dav('/renamed', 'DELETE', 204)
   await dav('/renamed', 'PROPFIND', 404, { Depth: '0' })
 
-  const dbResult = await fetch(db + '/rest/v1/folders?select=id,name,parent_id,is_bin&user_id=eq.' + id, {
-    headers: admin, redirect: 'error',
-  })
-  assert.equal(dbResult.status, 200)
-  const rows = await dbResult.json()
+  const rows = await readFolders()
   const trash = rows.find((row) => row.is_bin)
   assert.ok(trash)
-  assert.ok(rows.some((row) => row.parent_id === trash.id))
+  assert.equal(rows.find((row) => row.id === createdFolder.id)?.parent_id, trash.id)
   assert.ok(rows.every((row) => JSON.parse(row.name).v === 6))
   assert.doesNotMatch(JSON.stringify(rows), /café|renamed/)
 })
