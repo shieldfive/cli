@@ -236,9 +236,15 @@ test(`classify: server verification is batched at ${VERIFY_BATCH}`, async () => 
     entries.push({ v: 1, path: p, mac: await macFile(p, key), fileId: `id-${i}` })
   }
   const v = verifier(entries.map((e) => e.fileId))
-  const results = await classify(paths, { entries, ledgerKey: key, verifyFileIds: v.fn })
+  const progress = []
+  const results = await classify(paths, {
+    entries, ledgerKey: key, verifyFileIds: v.fn, progress: (message) => progress.push(message),
+  })
   assert.equal(results.every((r) => r.state === 'verified'), true)
+  assert.deepEqual(results.map((r) => r.path), paths)
   assert.deepEqual(v.calls.map((c) => c.length), [VERIFY_BATCH, 50])
+  assert.equal(progress[0], `Checking local files: 0/${paths.length}`)
+  assert.equal(progress.at(-1), `Checking vault copies: ${paths.length}/${paths.length}`)
 })
 
 test('classify: an id the server volunteers outside the batch that asked is not counted', async () => {

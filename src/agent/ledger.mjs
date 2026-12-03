@@ -51,6 +51,8 @@ export function macFile(path, ledgerKey) {
 
 function tagFor(ledgerKey, record) {
   const fields = TAGGED_FIELDS.map((f) => record[f] ?? null)
+  // Keep tags for older entries readable. New entries authenticate the sync hint.
+  if (record.ctimeMs !== undefined) fields.push(record.ctimeMs)
   return createHmac('sha256', ledgerKey).update(JSON.stringify(fields)).digest('hex')
 }
 
@@ -167,7 +169,7 @@ export async function readEntries(file, { ledgerKey } = {}) {
  * is called in batches of at most VERIFY_BATCH, and an id in an answer only
  * counts if that batch asked about it.
  */
-export async function classify(paths, { entries, ledgerKey, verifyFileIds, device }) {
+export async function classify(paths, { entries, ledgerKey, verifyFileIds, device, progress }) {
   const usable = device ? entries.filter((e) => e.device === device) : entries
 
   const byMac = new Map()
@@ -179,33 +181,28 @@ export async function classify(paths, { entries, ledgerKey, verifyFileIds, devic
     byPath.set(e.path, e) // later records win: entries are oldest first
   }
 
-  const pending = []
-  const results = []
-
-  for (const path of paths) {
+  const results = new Array(paths.length)
+  let next = 0
+  let checked = 0
+  progress?.(`Checking local files: 0/${paths.length}`)
+  async function check(path) {
     if (typeof path !== 'string' || !isAbsolute(path)) {
-      results.push({ path, state: 'unreadable', reason: 'not an absolute path' })
-      continue
+      return { path, state: 'unreadable', reason: 'not an absolute path' }
     }
 
     let st
     try {
       st = await stat(path)
     } catch (err) {
-      results.push({ path, state: 'unreadable', reason: err.code ?? 'stat failed' })
-      continue
+      return { path, state: 'unreadable', reason: err.code ?? 'stat failed' }
     }
-    if (!st.isFile()) {
-      results.push({ path, state: 'unreadable', reason: 'not a regular file' })
-      continue
-    }
+    if (!st.isFile()) return { path, state: 'unreadable', reason: 'not a regular file' }
 
     let mac
     try {
       mac = await macFile(path, ledgerKey)
     } catch (err) {
-      results.push({ path, state: 'unreadable', reason: err.code ?? 'read failed' })
-      continue
+      return { path, state: 'unreadable', reason: err.code ?? 'read failed' }
     }
 
     const sameBytes = byMac.get(mac)
@@ -216,20 +213,26 @@ export async function classify(paths, { entries, ledgerKey, verifyFileIds, devic
       const candidates = (own.length ? own : sameBytes).map((e) => e.fileId)
       const result = { path, state: null, size: st.size, fileIds: [...new Set(candidates)] }
       if (!own.length) result.matchedPath = sameBytes[sameBytes.length - 1].path
-      results.push(result)
-      pending.push(result)
-      continue
+      return result
     }
 
-    if (byPath.has(path)) {
-      results.push({ path, state: 'changed_since_upload', size: st.size })
-      continue
-    }
-
-    results.push({ path, state: 'not_in_ledger', size: st.size })
+    return { path, state: byPath.has(path) ? 'changed_since_upload' : 'not_in_ledger', size: st.size }
   }
 
+  await Promise.all(Array.from({ length: Math.min(6, paths.length) }, async () => {
+    while (next < paths.length) {
+      const index = next++
+      results[index] = await check(paths[index])
+      checked++
+      if (checked % 50 === 0 || checked === paths.length) {
+        progress?.(`Checking local files: ${checked}/${paths.length}`)
+      }
+    }
+  }))
+
+  const pending = results.filter((result) => result.fileIds)
   const ids = [...new Set(pending.flatMap((r) => r.fileIds))]
+  if (ids.length) progress?.(`Checking vault copies: 0/${ids.length}`)
   const verified = new Set()
   for (let i = 0; i < ids.length; i += VERIFY_BATCH) {
     const batch = ids.slice(i, i + VERIFY_BATCH)
@@ -241,6 +244,7 @@ export async function classify(paths, { entries, ledgerKey, verifyFileIds, devic
       // fail closed.
       if (asked.has(id)) verified.add(id)
     }
+    progress?.(`Checking vault copies: ${i + batch.length}/${ids.length}`)
   }
 
   for (const r of pending) {

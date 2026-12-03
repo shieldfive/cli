@@ -199,7 +199,9 @@ async function apiJson(apiBaseUrl, accessToken, path, { method = 'GET', body, ht
     throw responseError(operation, res, undefined, { status: 404 })
   }
   const json = await readJson(res, operation)
-  if (!res.ok) throw responseError(operation, res, json)
+  if (!res.ok) throw responseError(operation, res, json, {
+    fallbackRetryAfterMs: res.status === 429 && path === '/api/mobile/media/verify' ? 60_000 : undefined,
+  })
   return json
 }
 
@@ -331,14 +333,22 @@ async function sendFolder({ apiBaseUrl, accessToken, prepared }) {
   return { id: prepared.id, key: prepared.key }
 }
 
-async function verifyReady({ apiBaseUrl, accessToken, ids }) {
+async function verifyReady({ apiBaseUrl, accessToken, ids, progress }) {
+  const unique = [...new Set(ids)]
   const ready = new Set()
-  for (let i = 0; i < ids.length; i += VERIFY_BATCH) {
-    const batch = ids.slice(i, i + VERIFY_BATCH)
-    const res = await withRetry(() =>
-      apiJson(apiBaseUrl, accessToken, '/api/mobile/media/verify', { method: 'POST', body: { fileIds: batch } }),
-    )
-    for (const id of res.verified ?? []) ready.add(id)
+  progress?.(`Checking unfinished uploads: 0/${unique.length}`)
+  for (let i = 0; i < unique.length; i += VERIFY_BATCH) {
+    const batch = unique.slice(i, i + VERIFY_BATCH)
+    const asked = new Set(batch)
+    const res = await withRetry(async () => {
+      const result = await apiJson(apiBaseUrl, accessToken, '/api/mobile/media/verify', {
+        method: 'POST', body: { fileIds: batch },
+      })
+      if (!Array.isArray(result?.verified)) throw new Error('Invalid verification response.')
+      return result
+    })
+    for (const id of res.verified) if (asked.has(id)) ready.add(id)
+    progress?.(`Checking unfinished uploads: ${i + batch.length}/${unique.length}`)
   }
   return ready
 }
@@ -714,7 +724,7 @@ export async function runPush({
   // Settle uploads a previous run started but may not have seen finish.
   const pendingEntries = Object.entries(state.pending)
   if (pendingEntries.length) {
-    const ready = await verifyReady({ apiBaseUrl, accessToken, ids: pendingEntries.map(([, p]) => p.fileId) })
+    const ready = await verifyReady({ apiBaseUrl, accessToken, ids: pendingEntries.map(([, p]) => p.fileId), progress })
     for (const [rel, p] of pendingEntries) {
       if (ready.has(p.fileId)) state.files[rel] = { signature: p.signature, fileId: p.fileId }
       delete state.pending[rel]
@@ -888,6 +898,30 @@ export async function runPush({
   const stopping = () => summary.stoppedBy || signal?.aborted
 
   const uploadBatch = createUploadBatch(apiBaseUrl, accessToken)
+  // Coalesce lost finalize replies from concurrent upload workers. The server
+  // already checks storage concurrently, so send only one batch at a time.
+  let pendingChecks = []
+  let checkingFinalizes = false
+  async function settleFinalizes() {
+    checkingFinalizes = true
+    while (pendingChecks.length) {
+      await sleep(20)
+      const batch = pendingChecks
+      pendingChecks = []
+      const ready = await verifyReady({
+        apiBaseUrl, accessToken, ids: batch.map(({ fileId }) => fileId), progress,
+      }).catch(() => new Set())
+      for (const { fileId, resolve } of batch) resolve(ready.has(fileId))
+    }
+    checkingFinalizes = false
+  }
+  function checkFinalize(fileId) {
+    return new Promise((resolve) => {
+      pendingChecks.push({ fileId, resolve })
+      if (!checkingFinalizes) void settleFinalizes()
+    })
+  }
+
   const uploadOne = async (f, directUpload) => {
     const before = await lstat(f.path).catch(() => null)
     if (!before?.isFile()) {
@@ -954,7 +988,7 @@ export async function runPush({
             // Finalize may have landed even though its answer was lost.
             const landed =
               err?.finalizeOutcomeUnknown &&
-              (await verifyReady({ apiBaseUrl, accessToken, ids: [fileId] }).catch(() => new Set())).has(fileId)
+              await checkFinalize(fileId)
             if (!landed) {
               // Keep the pending record when we cannot tell: the next run asks again.
               if (!err?.finalizeOutcomeUnknown) {

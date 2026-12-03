@@ -180,7 +180,7 @@ export function createUploadBatch(apiBaseUrl, accessToken) {
   }
 }
 
-async function withUploadRetry(send, onRetry, attempts = MAX_PART_ATTEMPTS, stopRetrying) {
+export async function withUploadRetry(send, onRetry, attempts = MAX_PART_ATTEMPTS, stopRetrying) {
   let refreshedAuth = false
   let lastStorageError
   for (let attempt = 1; ; attempt += 1) {

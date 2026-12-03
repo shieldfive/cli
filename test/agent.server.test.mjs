@@ -10,7 +10,7 @@
 
 import assert from 'node:assert/strict'
 import { webcrypto } from 'node:crypto'
-import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
@@ -308,20 +308,28 @@ test('verify ignores ledger records made on another device', async () => {
   }
 })
 
-test('sync uploads new files, skips unchanged ones, and re-uploads edits', async () => {
+test('incremental sync skips unchanged files without verification and uploads size or mtime changes', async () => {
   const h = await harness()
+  const folder = await mkdtemp('/tmp/sfa-sync-')
   try {
-    const folder = await mkdtemp('/tmp/sfa-sync-')
-    await writeFile(join(folder, 'one.txt'), '1')
-    await writeFile(join(folder, 'two.txt'), '2')
+    const one = join(folder, 'one.txt')
+    const two = join(folder, 'two.txt')
+    await writeFile(one, '1')
+    await writeFile(two, '2')
     await writeFile(join(folder, '.hidden'), 'skip me')
 
     assert.deepEqual(await h.call('sync', { folder }), { uploaded: 2, skipped: 0, failed: 0, changed: 0, errors: [] })
     assert.deepEqual(await h.call('sync', { folder }), { uploaded: 0, skipped: 2, failed: 0, changed: 0, errors: [] })
-    await writeFile(join(folder, 'two.txt'), '2 edited')
+    await writeFile(two, '2 edited')
     assert.deepEqual(await h.call('sync', { folder }), { uploaded: 1, skipped: 1, failed: 0, changed: 0, errors: [] })
+    const { mtime } = await stat(one)
+    await utimes(one, mtime, new Date(mtime.getTime() + 2000))
+    assert.deepEqual(await h.call('sync', { folder }), { uploaded: 1, skipped: 1, failed: 0, changed: 0, errors: [] })
+    assert.equal(h.calls.uploads.length, 4)
+    assert.deepEqual(h.calls.verify, [])
   } finally {
     await h.agent.stop('test')
+    await rm(folder, { recursive: true, force: true })
   }
 })
 
