@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.18 - 2026-12-03
+
+### Fixed
+
+- Check local files concurrently in `sf verify`, batch vault lookups, and show verification progress.
+- Batch recovery checks for unfinished pushes and skip re-reading unchanged files in agent-backed `sf sync`.
+
 ## 0.6.17 - 2026-12-03
 
 ### Fixed

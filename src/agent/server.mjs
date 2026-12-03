@@ -11,7 +11,8 @@ import { basename, dirname, join } from 'node:path'
 
 import { refreshAccessToken, revokeSession } from '../auth.mjs'
 import { MANIFEST_NAME, scanFiles } from '../sync.mjs'
-import { storageFailureLimit } from '../upload.mjs'
+import { API_REQUEST_TIMEOUT_MS, networkRequest, readJson } from '../network.mjs'
+import { responseError, storageFailureLimit, withUploadRetry } from '../upload.mjs'
 import { appendEntry, classify, deriveLedgerKey, ledgerPath, macFile, readEntries } from './ledger.mjs'
 import { ensurePrivateDir, ledgerDir } from './paths.mjs'
 import { encode, fail, lineSplitter, ok, parseRequest } from './protocol.mjs'
@@ -173,27 +174,36 @@ export function createAgent({
     return refreshing
   }
 
-  async function verifyFileIds(ids) {
-    const token = await accessToken()
-    const res = await fetchImpl(new URL('/api/mobile/media/verify', config.apiBaseUrl), {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fileIds: ids }),
+  // The endpoint already fans out storage checks. Serialize batches across
+  // clients so local verification concurrency doesn't multiply that load.
+  let verifyQueue = Promise.resolve()
+  function verifyFileIds(ids, progress, signal) {
+    const work = verifyQueue.then(async () => {
+      try {
+        return await withUploadRetry(async () => {
+          signal.throwIfAborted()
+          const token = await accessToken()
+          const res = await networkRequest(new URL('/api/mobile/media/verify', config.apiBaseUrl), {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fileIds: ids }),
+          }, 'Verify vault copies', API_REQUEST_TIMEOUT_MS, fetchImpl)
+          const body = await readJson(res, 'Verify vault copies')
+          if (!res.ok) {
+            throw responseError('Verify vault copies', res, body, { fallbackRetryAfterMs: res.status === 429 ? 60_000 : 0 })
+          }
+          if (!Array.isArray(body?.verified)) throw new Error('Invalid verification response.')
+          return body.verified
+        }, progress, 3, () => signal.aborted)
+      } catch (err) {
+        throw new AgentError('verify_failed', `${err.message} Nothing was classified.`)
+      }
     })
-    const body = await res.json().catch(() => ({}))
-    if (!res.ok) {
-      // Fail the whole request rather than reporting everything `missing`. A
-      // verification that did not happen is not an answer of either kind.
-      throw new AgentError(
-        'verify_failed',
-        `The server could not verify backups (HTTP ${res.status}${body.code ? `, ${body.code}` : ''}). ` +
-          'Nothing was classified.',
-      )
-    }
-    return Array.isArray(body.verified) ? body.verified : []
+    verifyQueue = work.catch(() => {})
+    return work
   }
 
-  async function upload(path, onRetry, directUpload) {
+  async function upload(path, onRetry, directUpload, { sync = false } = {}) {
     // lstat: a symlink is refused, not followed (and readFileChunks opens with
     // O_NOFOLLOW, so a swap after this check fails too).
     const before = await lstat(path)
@@ -246,12 +256,19 @@ export function createAgent({
       )
     }
 
+    const after = await lstat(path).catch(() => null)
+    // An unchanged inode and change time avoid a second full read. When
+    // metadata moved during upload, compare against the bytes we streamed.
+    const stable = after?.isFile() && before.ino === after.ino && before.dev === after.dev &&
+      before.size === after.size && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs
+    assertRunning(`while recording ${path}`)
     await appendEntry(
       ledgerFile,
       {
         path,
         size: streamed,
         mtimeMs: before.mtimeMs,
+        ...(stable && { ctimeMs: before.ctimeMs }),
         mac,
         fileId,
         uploadedAt: new Date(now()).toISOString(),
@@ -259,19 +276,11 @@ export function createAgent({
       },
       { ledgerKey },
     )
-
-    // Whether the file on disk now is the one that was uploaded. It does not
-    // change what was recorded, which describes the upload; it tells push and
-    // sync whether this file needs uploading again.
-    let matchesFileNow = false
-    if (!stopping) {
-      try {
-        matchesFileNow = (await macFile(path, ledgerKey)) === mac
-      } catch {
-        // Unreadable now: leave it false.
-      }
-    }
-    return { fileId, size: streamed, matchesFileNow, mac }
+    const matchesFileNow = !stopping && ((sync && stable) || await macFile(path, ledgerKey).then(
+      (current) => current === mac,
+      () => false,
+    ))
+    return { fileId, size: streamed, matchesFileNow }
   }
 
   async function sync(folder, progress, directUpload) {
@@ -280,7 +289,13 @@ export function createAgent({
 
     const files = await scanFiles(folder, { exclude: [MANIFEST_NAME] })
     const { entries } = await readEntries(ledgerFile, { ledgerKey })
-    const done = new Set(entries.filter((e) => e.device === device).map((e) => `${e.path}\u0000${e.mac}`))
+    const done = new Map()
+    const old = new Set()
+    for (const entry of entries) {
+      if (entry.device !== device) continue
+      done.set(entry.path, entry)
+      if (entry.ctimeMs === undefined) old.add(`${entry.path}\u0000${entry.mac}`)
+    }
 
     let uploaded = 0
     let skipped = 0
@@ -292,15 +307,17 @@ export function createAgent({
     for (const f of files) {
       assertRunning(`during sync, after uploading ${uploaded} file(s)`)
       try {
-        const mac = await macFile(f.path, ledgerKey)
-        if (done.has(`${f.path}\u0000${mac}`)) {
+        const previous = done.get(f.path)
+        const unchanged = previous?.ctimeMs !== undefined && previous.size === f.size &&
+          previous.mtimeMs === f.mtimeMs && previous.ctimeMs === f.ctimeMs
+        if (unchanged || (previous?.ctimeMs === undefined && previous &&
+            old.has(`${f.path}\u0000${await macFile(f.path, ledgerKey)}`))) {
           skipped++
           continue
         }
-        const r = await upload(f.path, (message) => progress?.(`${f.path}: ${message}`), directUpload)
+        const r = await upload(f.path, (message) => progress?.(`${f.path}: ${message}`), directUpload, { sync: true })
         storageFailures.record()
         uploaded++
-        done.add(`${f.path}\u0000${r.mac}`)
         if (!r.matchesFileNow) changed++
       } catch (err) {
         if (err.code === 'session_revoked' || err.code === 'locked') throw err
@@ -448,7 +465,10 @@ export function createAgent({
       }
       case 'verify': {
         const { entries } = await readEntries(ledgerFile, { ledgerKey })
-        return classify(req.args.paths, { entries, ledgerKey, verifyFileIds, device })
+        return classify(req.args.paths, {
+          entries, ledgerKey, device, progress,
+          verifyFileIds: (ids) => verifyFileIds(ids, progress, signal),
+        })
       }
       case 'lock': {
         const { revoked, status } = await stop('lock')

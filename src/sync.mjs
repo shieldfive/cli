@@ -41,7 +41,7 @@ export async function scanFiles(folder, { exclude = [] } = {}) {
     const path = join(folder, name)
     const info = await lstat(path)
     if (info.isFile()) {
-      entries.push({ name, path, size: info.size, mtimeMs: info.mtimeMs })
+      entries.push({ name, path, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs })
     }
   }
   return entries

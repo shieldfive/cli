@@ -11,6 +11,7 @@
 //
 // Push and sync use the signed-in agent when available. See docs/agent-design.md.
 
+import { MAX_VERIFY_PATHS } from './agent/protocol.mjs'
 import { webcrypto } from 'node:crypto'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -934,7 +935,17 @@ const STATE_LABELS = {
 async function cmdVerify(paths) {
   if (!paths.length) throw new Error('verify needs at least one file')
   const { request } = await import('./agent/client.mjs')
-  const results = await request('verify', { paths: paths.map((p) => resolve(p)) }, { timeoutMs: 0 })
+  const results = []
+  // Keep socket messages small and match the vault endpoint’s batch size.
+  const batchSize = Math.min(MAX_VERIFY_PATHS, 100)
+  for (let i = 0; i < paths.length; i += batchSize) {
+    const batch = paths.slice(i, i + batchSize).map((p) => resolve(p))
+    const prefix = paths.length > batchSize ? `Files ${i + 1}–${i + batch.length} of ${paths.length}: ` : ''
+    results.push(...await request('verify', { paths: batch, progress: true }, {
+      timeoutMs: 0,
+      onProgress: (message) => stderr(`${prefix}${message}\n`),
+    }))
+  }
 
   for (const r of results) {
     const label = STATE_LABELS[r.state] ?? r.state

@@ -142,7 +142,7 @@ export function parseRequest(line) {
       if (args.paths.length > MAX_VERIFY_PATHS) {
         throw new ProtocolError('bad_request', `At most ${MAX_VERIFY_PATHS} paths per verify.`)
       }
-      return { id, op, args: { paths: args.paths.map((p, i) => absolutePath(p, `paths[${i}]`)) } }
+      return { id, op, args: { paths: args.paths.map((p, i) => absolutePath(p, `paths[${i}]`)), ...(args.progress === true && { progress: true }) } }
     }
     case 'logout':
       // `everywhere` signs out every session on the account, not just this one.

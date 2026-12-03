@@ -22,7 +22,7 @@ let server
 function stubServer() {
   const folders = new Map()
   const ready = new Set()
-  const calls = { create: 0 }
+  const calls = { create: 0, verify: [] }
   globalThis.fetch = async (url, init = {}) => {
     const path = new URL(url).pathname
     const body = init.body ? JSON.parse(init.body) : null
@@ -42,6 +42,7 @@ function stubServer() {
     }
     if (path === '/api/files') return json({ files: [], pagination: { hasMore: false } })
     if (path === '/api/mobile/media/verify') {
+      calls.verify.push(body.fileIds)
       return json({ verified: body.fileIds.filter((id) => ready.has(id)) })
     }
     return json({ error: 'not stubbed' }, 404)
@@ -191,27 +192,30 @@ test('eight concurrent completions get unique upload numbers and count each file
   assert.equal(progress.at(-1), '9/9 done (8 uploaded this run, 1 already in the vault, 0 failed)')
 })
 
-test('a pending upload that did finalize is settled by verify, not re-uploaded', async () => {
-  const src = await makeTree()
+test('push batches lost finalize replies from concurrent workers', async () => {
+  const src = join(dir, 'source')
+  await mkdir(src)
+  await Promise.all(['a.txt', 'b.txt'].map((name) => writeFile(join(src, name), name)))
   const statePath = join(dir, 'state.json')
-  // First run is "killed" during a.txt's finalize: the server made it ready,
-  // the client never heard back.
-  const killErr = Object.assign(new TypeError('fetch failed'), { finalizeOutcomeUnknown: true })
-  let killed = false
-  const uploads = []
-  const uploader = async (args) => {
-    if (args.name === 'a.txt' && !killed) {
-      killed = true
-      server.ready.add(args.rowId)
-      throw killErr
-    }
-    return fakeUploader(uploads)(args)
+  let release
+  const bothStarted = new Promise((resolve) => { release = resolve })
+  const ids = []
+  const uploadFn = async ({ rowId }) => {
+    ids.push(rowId)
+    server.ready.add(rowId)
+    if (ids.length === 2) release()
+    await bothStarted
+    throw Object.assign(new TypeError('fetch failed'), { finalizeOutcomeUnknown: true })
   }
-  const s = await runPush({ source: src, apiBaseUrl: 'https://x.test', accessToken: 't', rootKey, account: 'a@x', statePath, uploadFn: uploader, ...quiet })
-  assert.equal(s.failed.length, 0)
-  assert.equal(uploads.filter((u) => u.name === 'a.txt').length, 0) // settled, not uploaded again
+  const summary = await runPush({
+    source: src, apiBaseUrl: 'https://x.test', accessToken: 't', rootKey, account: 'a@x',
+    statePath, uploadFn, concurrency: 2, ...quiet,
+  })
+  assert.equal(summary.uploaded, 2)
+  assert.deepEqual(summary.failed, [])
+  assert.deepEqual(server.calls.verify, [ids])
   const state = JSON.parse(await readFile(statePath, 'utf8'))
-  assert.ok(state.files['a.txt'])
+  assert.deepEqual(state.pending, {})
 })
 
 test('transient failures are retried; a full vault stops the run', async () => {
