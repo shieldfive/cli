@@ -1,8 +1,12 @@
 import { isIP } from 'node:net'
 
+export function isLoopbackAddress(address) {
+  return address === '::1' || address?.startsWith('127.')
+}
+
 export function webDavOptions({ bind = '127.0.0.1', username, password } = {}) {
   if (!isIP(bind)) throw new Error('--bind must be an IPv4 or IPv6 address.')
-  const loopback = bind.startsWith('127.') || bind === '::1'
+  const loopback = isLoopbackAddress(bind)
   if (username !== undefined || password !== undefined) {
     if (typeof username !== 'string' || typeof password !== 'string' ||
       !/^[\x21-\x39\x3b-\x7e]{1,128}$/.test(username) ||

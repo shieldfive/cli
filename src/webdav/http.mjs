@@ -11,7 +11,7 @@ import { createLocks, ifConditions, lockScope, supportedLocks } from './locks.mj
 import { emptyProperty, propertyKey, propertyStore, propertyUpdates, readXml, xml } from './properties.mjs'
 
 import { DavError, spoolBody } from './content.mjs'
-import { webDavOptions } from './options.mjs'
+import { isLoopbackAddress, webDavOptions } from './options.mjs'
 import { createVault, validName } from './vault.mjs'
 
 const run = promisify(execFile)
@@ -430,7 +430,7 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, readOn
 
   async function handle(req, res, signal) {
     const h = req.headers
-    if (loopback ? h.host !== authority
+    if (loopback ? h.host !== authority || !isLoopbackAddress(req.socket.remoteAddress)
       : !/^(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::\d{1,5})?$/i.test(h.host ?? '')) {
       throw new DavError(421)
     }
