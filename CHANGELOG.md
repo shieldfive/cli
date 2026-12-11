@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-11
+
+### Added
+
+- Bind WebDAV to a LAN address with mandatory Basic authentication and a plain HTTP warning.
+- Opt in to encrypted session storage for unattended WebDAV restarts.
+- Build and run the CLI on a NAS with Docker.
+
 ## 0.6.18 - 2026-12-03
 
 ### Fixed

@@ -3,10 +3,11 @@
 // Newline-delimited JSON over a Unix domain socket: one request line, one
 // response line.
 //
-// The operation list is an allowlist and it is deliberately short. The WebDAV operation starts a credentialed loopback
+// The operation list is an allowlist and it is deliberately short. The WebDAV operation starts a credentialed
 // listener for the lifetime of the control connection. The socket protocol
 // never returns vault keys.
 
+import { webDavOptions } from '../webdav/options.mjs'
 import { isAbsolute } from 'node:path'
 
 export const OPS = Object.freeze(['status', 'doctor', 'upload', 'sync', 'push', 'tidy', 'thumbnails', 'verify', 'webdav', 'lock', 'logout'])
@@ -134,7 +135,12 @@ export function parseRequest(line) {
       if (!Number.isInteger(args.port) || args.port < 0 || args.port > 65535) {
         throw new ProtocolError('bad_request', 'WebDAV port must be between 0 and 65535.')
       }
-      return { id, op, args: { port: args.port, readOnly: args.readOnly === true, progress: true } }
+      try {
+        const { bind, username, password } = webDavOptions(args)
+        return { id, op, args: { port: args.port, bind, username, password, readOnly: args.readOnly === true, progress: true } }
+      } catch (error) {
+        throw new ProtocolError('bad_request', error.message)
+      }
     case 'verify': {
       if (!Array.isArray(args.paths) || args.paths.length === 0) {
         throw new ProtocolError('bad_request', 'paths must be a non-empty array.')

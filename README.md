@@ -100,7 +100,7 @@ npm test
 ## Commands
 
 ```
-sf login [--idle=<hours>]                    sign in once; an agent holds the session in memory (locks after 8 h idle)
+sf login [--remember] [--idle=<hours>]       sign in and start the agent (locks after 8 h idle)
 sf status                                    is an agent running, and for which account
 sf logout [--everywhere]                     revoke the session and stop the agent; --everywhere signs out every device
 sf push <folder> [--include-dotfiles]        copy a whole folder tree into a new vault folder; rerun to resume
@@ -108,7 +108,7 @@ sf push <folder> [--include-dotfiles]        copy a whole folder tree into a new
 sf names [--migrate] [--count-only]          list encrypted-vault names locally (server opt-in)
 sf doctor                                    check API, clock, and storage connectivity
 sf sync <folder> [--watch] [--interval=N]    upload new/changed files; --watch keeps a poll loop (N seconds, default 5)
-sf serve webdav [--read-only] [--port=N]    serve the unlocked vault on IPv4 loopback
+sf serve webdav [--bind=<addr>] [--port=N] [--read-only]
 sf verify <file>...                          report whether each file is safely stored in your vault
 sf encrypt <folder>                          encrypt each file locally, upload nothing (no account needed)
 sf inspect <folder>                          read-only recursive migration inventory; upload nothing
@@ -346,9 +346,21 @@ can delete destination files, so use `--dry-run` when checking a sync command.
 WebDAV deletion moves vault entries to the Bin. The generic WebDAV backend does
 not report remote hashes, so use `--download` for a content check.
 
-The bridge decrypts data on your computer and speaks plain HTTP over
-`127.0.0.1`. Its ephemeral credentials grant access to the mount, so keep them
-on this computer. The bridge performs no plaintext disk staging. DAV clients
+The bridge decrypts data on your computer and binds to `127.0.0.1` by default.
+To reach it from another device, pass a LAN IPv4 or IPv6 address to
+`--bind`. Use `--bind=0.0.0.0` to listen on all IPv4 interfaces. Basic
+authentication is required. Set both `SF_WEBDAV_USERNAME` and
+`SF_WEBDAV_PASSWORD`, or supply `--username=<name>` and `--password=<password>`.
+Prefer environment variables to flags because command-line arguments can
+appear in shell history and process listings. With no credentials supplied,
+a non-loopback listener generates a fresh pair and prints it once at
+startup. Anyone with access to that output can use the credentials until
+the listener stops.
+
+**WebDAV uses plain HTTP.** On a LAN, Basic credentials and decrypted contents
+cross the network in clear text unless you put TLS in front. See the
+[Docker and NAS guide](docs/webdav-nas.md) for a persistent setup and proxy
+configuration. The bridge performs no plaintext disk staging. DAV clients
 and the OS may maintain their own local caches. Stop the foreground command
 when finished. File reads use ShieldFive's signed ciphertext range delivery.
 Generic DAV clients replay interrupted PUTs from the beginning. The bridge's
@@ -357,8 +369,8 @@ resume protocol](docs/webdav-rclone-design.md#restarting-an-interrupted-upload).
 
 ## What the agent can and cannot do
 
-The agent keeps two things in memory: your signed-in session and your unlocked
-vault key. Neither is written to disk. It listens on a Unix socket in
+By default, the agent holds your signed-in session and unlocked vault key
+in memory only. It listens on a Unix socket in
 `~/.shieldfive/run`, a directory only your user can enter, and refuses to start
 if that directory is a symlink, owned by someone else or open to other users.
 Only one agent runs at a time.
@@ -392,12 +404,30 @@ or size. The other answers:
 delete anything on the strength of that answer.
 
 The agent locks itself after 8 hours without activity
-(`sf login --idle=<hours>` to change it; `sf status` does not count). Locking and
-`sf logout` both overwrite the key in memory first and then sign the session out
-on the server. Sessions on ShieldFive do not expire on their own, so a session
+(`sf login --idle=<hours>` to change it; `sf status` does not count). Locking overwrites the key in memory and signs out a memory-only session.
+`sf logout` also revokes remembered sessions and removes their local copy. Sessions on ShieldFive do not expire on their own, so a session
 that is forgotten rather than signed out would stay valid. If the server cannot
 be reached when you log out, `sf logout` says the session is still valid and
 exits 1; run `sf login` and then `sf logout --everywhere` once you are online.
+
+### Remember a session for unattended WebDAV
+
+Run `sf login --remember` interactively once. On macOS, the CLI stores the
+session in the OS Keychain by default. On Linux and in headless containers,
+set `SF_SESSION_PASSPHRASE` to a strong passphrase of at least 16 characters
+before login. Setting it on macOS selects file storage too. The file lives at
+`~/.shieldfive/remembered/session` with mode 0600 and uses AES-256-GCM with a
+scrypt-derived key. Supply the same passphrase to subsequent `sf serve webdav`
+and `sf logout` invocations.
+
+The encrypted record includes the stepped-up refresh token and the unlocked
+vault root key so WebDAV can restart without the account password, vault
+password, or another TOTP code. The running agent replaces the saved refresh
+token whenever it rotates. Idle lock ends the listener and wipes the key
+from agent memory. Running WebDAV again unlocks the saved session. Anyone
+who can read the Keychain item or obtains both the encrypted file and its
+passphrase can access the vault without TOTP. Use `sf logout` to clear the
+record and revoke the session, even after the agent has stopped.
 
 Limits:
 

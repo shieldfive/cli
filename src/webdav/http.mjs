@@ -11,6 +11,7 @@ import { createLocks, ifConditions, lockScope, supportedLocks } from './locks.mj
 import { emptyProperty, propertyKey, propertyStore, propertyUpdates, readXml, xml } from './properties.mjs'
 
 import { DavError, spoolBody } from './content.mjs'
+import { isLoopbackAddress, webDavOptions } from './options.mjs'
 import { createVault, validName } from './vault.mjs'
 
 const run = promisify(execFile)
@@ -54,11 +55,11 @@ function pathParts(target) {
   }
 }
 
-function destination(value, authority) {
+function destination(value, authority, lan) {
   if (value?.startsWith('/')) return pathParts(value)
-  const match = /^http:\/\/([^/]+)(\/.*)$/.exec(value ?? '')
-  if (!match || match[1] !== authority) throw new DavError(400)
-  return pathParts(match[2])
+  const match = /^(https?):\/\/([^/]+)(\/.*)$/.exec(value ?? '')
+  if (!match || match[2] !== authority || (!lan && match[1] !== 'http')) throw new DavError(400)
+  return pathParts(match[3])
 }
 
 const dates = {
@@ -160,7 +161,7 @@ function selectRange(req, entry) {
   return { start, end }
 }
 
-function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActivity, deadProperties, uploads }) {
+function makeHandler({ vault, authority, loopback, expectedAuthorization, readOnly, onActivity, deadProperties, uploads }) {
   const methods = [...READ_METHODS, ...(readOnly ? [] : WRITE_METHODS)]
   const locks = createLocks(href)
   let active = 0
@@ -239,7 +240,7 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
   }
 
   async function checkDavIf(req, parts) {
-    const lists = ifConditions(req.headers.if, parts, (url) => destination(url, authority))
+    const lists = ifConditions(req.headers.if, parts, (url) => destination(url, req.headers.host, !loopback))
     const groups = new Map()
     const submitted = []
     for (const { path, terms } of lists) {
@@ -401,7 +402,7 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
       case 'MOVE': {
         const moving = req.method === 'MOVE'
         if (!entry) throw new DavError(404)
-        const to = destination(req.headers.destination, authority)
+        const to = destination(req.headers.destination, req.headers.host, !loopback)
         if (equalParts(to, parts)) throw new DavError(403)
         if (below(to, parts) || below(parts, to)) throw new DavError(409)
         const depth = req.headers.depth ?? 'infinity'
@@ -429,8 +430,11 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
 
   async function handle(req, res, signal) {
     const h = req.headers
-    if (h.host !== authority || req.socket.remoteAddress !== '127.0.0.1') throw new DavError(421)
-    if (h.origin !== undefined || (h.referer !== undefined && !h.referer.startsWith(`http://${authority}/`)) ||
+    if (loopback ? h.host !== authority || !isLoopbackAddress(req.socket.remoteAddress)
+      : !/^(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::\d{1,5})?$/i.test(h.host ?? '')) {
+      throw new DavError(421)
+    }
+    if (h.origin !== undefined || (h.referer !== undefined && (!loopback || !h.referer.startsWith(`http://${authority}/`))) ||
       Object.keys(h).some((name) => name.startsWith('sec-fetch-') || name.startsWith('x-forwarded-') || name === 'forwarded')) {
       throw new DavError(403)
     }
@@ -469,7 +473,7 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
         }
       }
       const paths = [parts]
-      if (req.method === 'MOVE' || req.method === 'COPY') paths.push(destination(h.destination, authority))
+      if (req.method === 'MOVE' || req.method === 'COPY') paths.push(destination(h.destination, h.host, !loopback))
       // Finder can lock and write an AppleDouble sibling before closing the
       // main file's streamed PUT. Order only intersecting paths and subtrees.
       const waits = [...writes].filter(({ paths: pending }) =>
@@ -587,12 +591,15 @@ function makeHandler({ vault, authority, expectedAuthorization, readOnly, onActi
   }
 }
 
-export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, readOnly = false, signal, onReady, onActivity, makeVault = createVault, propertyDirectory, uploadDirectory }) {
+export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, readOnly = false, signal, onReady, onActivity, makeVault = createVault, propertyDirectory, uploadDirectory, bind, username, password }) {
   signal.throwIfAborted()
-  const directory = await mkdtemp(join(tmpdir(), 'shieldfive-dav-'))
-  const credentials = join(directory, 'credentials.json')
-  const username = randomBytes(12).toString('hex')
-  const password = randomBytes(32).toString('base64url')
+  const settings = webDavOptions({ bind, username, password })
+  const { loopback } = settings
+  const generated = username === undefined
+  username ??= randomBytes(12).toString('hex')
+  password ??= randomBytes(32).toString('base64url')
+  let directory
+  let credentials
   const expectedAuthorization = Buffer.from('Basic ' + Buffer.from(`${username}:${password}`).toString('base64'))
   const lifetime = new AbortController()
   const vault = makeVault({ apiBaseUrl, accessToken, rootKey, signal: lifetime.signal })
@@ -612,24 +619,29 @@ export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, 
     server.closeAllConnections()
   }
   try {
-    await protectCredentialDirectory(directory)
+    if (loopback && generated) {
+      directory = await mkdtemp(join(tmpdir(), 'shieldfive-dav-'))
+      await protectCredentialDirectory(directory)
+      credentials = join(directory, 'credentials.json')
+      await writeFile(credentials, JSON.stringify({ username, password }) + '\n', { mode: 0o600, flag: 'wx' })
+    }
     signal.throwIfAborted()
-    server.listen(port, '127.0.0.1')
+    server.listen({ port, host: settings.bind, ipv6Only: true })
     await once(server, 'listening', { signal })
     signal.throwIfAborted()
-    const authority = `127.0.0.1:${server.address().port}`
+    const { address, family, port: listeningPort } = server.address()
+    const authority = `${family === 'IPv6' ? `[${address}]` : address}:${listeningPort}`
     const url = `http://${authority}/`
-    handle = makeHandler({ vault, authority, expectedAuthorization, readOnly, onActivity, deadProperties: propertyStore(rootKey, propertyDirectory), uploads: resumableUploads(rootKey, uploadDirectory) })
-    await writeFile(credentials, JSON.stringify({ username, password }) + '\n', { mode: 0o600, flag: 'wx' })
+    handle = makeHandler({ vault, authority, loopback, expectedAuthorization, readOnly, onActivity, deadProperties: propertyStore(rootKey, propertyDirectory), uploads: resumableUploads(rootKey, uploadDirectory) })
     signal.throwIfAborted()
     signal.addEventListener('abort', stop, { once: true })
     const closed = once(server, 'close')
-    onReady({ url, credentials })
+    onReady({ url, credentials, ...(!loopback && generated && { generated: { username, password } }) })
     await closed
   } finally {
     signal.removeEventListener('abort', stop)
     stop()
     expectedAuthorization.fill(0)
-    await rm(directory, { recursive: true, force: true })
+    if (directory) await rm(directory, { recursive: true, force: true })
   }
 }

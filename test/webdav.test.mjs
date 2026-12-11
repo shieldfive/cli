@@ -323,3 +323,36 @@ test('interrupted overwrite before swap keeps the original path and bytes', asyn
   await result
   assert.equal(await (await status(f, '/overwrite', 'GET', 200)).text(), 'complete replacement')
 })
+
+test('explicit LAN credentials protect DAV and foreign absolute destinations are rejected', async (t) => {
+  const { request } = await import('undici')
+  const { serveWebDav } = await import('../src/webdav/http.mjs')
+  const controller = new AbortController()
+  const options = {
+    bind: '0.0.0.0', username: 'nas', password: 'a-strong-fixture-password',
+    rootKey: Buffer.alloc(32), signal: controller.signal,
+  }
+  await assert.rejects(serveWebDav({ ...options, password: undefined }), /both WebDAV credentials/)
+  let ready
+  const listening = new Promise((resolve) => { ready = resolve })
+  const task = serveWebDav({
+    ...options,
+    onReady: ready,
+    makeVault: () => ({ root: { id: 'root', folder: true }, children: async () => new Map() }),
+  })
+  t.after(() => {
+    controller.abort()
+    return task
+  })
+  const { url, credentials, generated } = await Promise.race([listening, task])
+  assert.equal(credentials, undefined)
+  assert.equal(generated, undefined)
+  const endpoint = url.replace('0.0.0.0', '127.0.0.1')
+  const authorization = 'Basic ' + Buffer.from('nas:a-strong-fixture-password').toString('base64')
+  assert.equal((await request(endpoint, { method: 'OPTIONS', headers: { authorization: 'Basic Zm9vOmJhcg==' } })).statusCode, 401)
+  assert.equal((await request(endpoint, { method: 'OPTIONS', headers: { authorization } })).statusCode, 200)
+  assert.equal((await request(endpoint, { method: 'OPTIONS', headers: { authorization, 'X-Forwarded-Host': 'nas.example' } })).statusCode, 403)
+  assert.equal((await request(endpoint + 'file', { method: 'MOVE', headers: {
+    authorization, Destination: 'https://other.example/file',
+  } })).statusCode, 400)
+})

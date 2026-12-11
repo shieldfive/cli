@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { webcrypto } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -147,4 +147,103 @@ test('the agent runs as a separate process; status, verify and logout reach it',
     stub.close()
     await Promise.all([home, tmp].map((dir) => rm(dir, { recursive: true, force: true })))
   }
+})
+
+test('remembered WebDAV rotates its refresh token after restart and logout revokes it without a running agent', async (t) => {
+  const { request } = await import('undici')
+  const { rememberedSessionStore } = await import('../src/rememberedSession.mjs')
+  const home = await mkdtemp('/tmp/sfi-remember-')
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const passphrase = 'portable-docker-test-passphrase'
+  const store = rememberedSessionStore({ home, passphrase })
+  const seen = []
+  const stub = createServer(async (req, res) => {
+    if (req.url.startsWith('/auth/v1/token?')) {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      seen.push(JSON.parse(body).refresh_token)
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        access_token: `access-${seen.length}`,
+        refresh_token: `refresh-${seen.length}`,
+        expires_in: 3600,
+      }))
+    }
+    if (req.url.startsWith('/auth/v1/logout?')) {
+      seen.push(req.headers.authorization)
+      return res.writeHead(204).end()
+    }
+    res.writeHead(404).end()
+  })
+  t.after(() => stub.close())
+  await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${stub.address().port}`
+  const env = {
+    PATH: process.env.PATH, HOME: home, SF_SESSION_PASSPHRASE: passphrase,
+    SF_API_BASE_URL: base, SF_SUPABASE_URL: base, SF_SUPABASE_ANON_KEY: 'anon',
+  }
+
+  const initial = spawn(process.execPath, [CLI, '__agent'], { env })
+  t.after(() => initial.kill())
+  initial.stdin.end(JSON.stringify({
+    session: { accessToken: 'initial-access', refreshToken: 'original', userId: ACCOUNT },
+    rootKey: Buffer.alloc(32, 1).toString('base64'),
+    config: { apiBaseUrl: base, supabaseUrl: base, anonKey: 'anon' },
+    remember: { passphrase },
+  }))
+  const initialReady = JSON.parse(await firstLine(initial.stdout, 10_000))
+  assert.equal(initialReady.ready, true)
+  initial.kill('SIGTERM')
+  await exited(initial, 10_000)
+  assert.equal((await store.read()).refreshToken, 'original')
+  assert.deepEqual(seen, [])
+
+  const bridge = spawn(process.execPath, [CLI, 'serve', 'webdav', '--bind=0.0.0.0'], { env })
+  t.after(() => bridge.kill())
+  const warning = firstLine(bridge.stderr, 10_000)
+  const output = new Promise((resolve, reject) => {
+    let buf = ''
+    const timer = setTimeout(() => reject(new Error('WebDAV did not announce generated credentials')), 10_000)
+    bridge.stdout.setEncoding('utf8').on('data', (chunk) => {
+      buf += chunk
+      const match = /^WebDAV: http:\/\/0\.0\.0\.0:(\d+)\/\nWebDAV username: (\S+)\nWebDAV password: (\S+)\n$/.exec(buf)
+      if (match) {
+        clearTimeout(timer)
+        resolve(match.slice(1))
+      }
+    })
+  })
+  assert.match(await warning, /plain HTTP.*TLS/)
+  const [port, username, password] = await output
+  const status = await run(process.execPath, [CLI, 'status'], { env })
+  const pid = Number(/Agent pid (\d+)/.exec(status.stdout)[1])
+  t.after(() => {
+    try { process.kill(pid, 'SIGTERM') } catch (error) { if (error.code !== 'ESRCH') throw error }
+  })
+  const url = `http://127.0.0.1:${port}/`
+  const authorization = 'Basic ' + Buffer.from(`${username}:${password}`).toString('base64')
+  const unauthorized = await request(url, { method: 'OPTIONS' })
+  assert.equal(unauthorized.statusCode, 401)
+  assert.match(unauthorized.headers['www-authenticate'], /^Basic /)
+  assert.equal((await request(url, { method: 'OPTIONS', headers: { authorization } })).statusCode, 200)
+  assert.equal((await request(url, { method: 'OPTIONS', headers: { authorization, origin: 'https://nas.example' } })).statusCode, 403)
+  assert.equal((await store.read()).refreshToken, 'refresh-1')
+
+  process.kill(pid, 'SIGTERM')
+  await exited(bridge, 10_000)
+  // Wait for shutdown to release ownership before offline logout starts an agent.
+  const deadline = Date.now() + 5_000
+  while (true) {
+    try {
+      await access(join(home, '.shieldfive', 'run', 'agent.lock'))
+    } catch (error) {
+      if (error.code === 'ENOENT') break
+      throw error
+    }
+    assert.ok(Date.now() < deadline, 'resumed agent did not exit')
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  const logout = await run(process.execPath, [CLI, 'logout'], { env })
+  assert.match(logout.stdout, /revoked on the server/)
+  assert.equal(await store.read(), null)
+  assert.deepEqual(seen, ['original', 'refresh-1', 'Bearer access-2'])
 })

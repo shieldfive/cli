@@ -1,5 +1,7 @@
 # Connect to ShieldFive over WebDAV
 
+For access from other devices or a headless installation, see the [Docker and NAS guide](webdav-nas.md).
+
 ## macOS Finder
 
 Run these commands in Terminal and leave the bridge running.
