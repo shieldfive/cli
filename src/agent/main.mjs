@@ -10,6 +10,7 @@ import { homedir } from 'node:os'
 
 import { uploadFile } from '../upload.mjs'
 import { deviceId, socketPath } from './paths.mjs'
+import { checkRememberedBackend, rememberedSessionStore } from '../rememberedSession.mjs'
 import { createAgent } from './server.mjs'
 
 const MAX_HANDOFF_BYTES = 64_000
@@ -39,6 +40,7 @@ export async function readHandoff(stream) {
 
   return {
     session: h.session,
+    ...(h.remember && { remember: h.remember }),
     rootKey,
     config: h.config,
     idleMs: Number.isFinite(h.idleMs) && h.idleMs > 0 ? h.idleMs : undefined,
@@ -51,8 +53,38 @@ export async function runAgent({ stdin = process.stdin, stdout = process.stdout,
   const home = homedir()
   const socket = socketPath({ env })
 
+  const { remember, session, rootKey, config } = handoff
+  let persistence
+  if (remember) {
+    const store = rememberedSessionStore({ home, passphrase: remember.passphrase })
+    const record = {
+      apiBaseUrl: config.apiBaseUrl, supabaseUrl: config.supabaseUrl,
+      userId: session.userId, rootKey: Buffer.from(rootKey).toString('base64'),
+      idleMs: handoff.idleMs,
+    }
+    const save = (refreshToken) => store.save({ ...record, refreshToken })
+    persistence = {
+      async start() {
+        const current = await store.read()
+        if (remember.resume) {
+          if (!current) throw new Error('The remembered session was removed. Run sf login --remember.')
+          checkRememberedBackend(current, config)
+          if (current.userId !== record.userId || current.rootKey !== record.rootKey) {
+            throw new Error('The remembered session changed. Retry the command.')
+          }
+          return current.refreshToken
+        }
+        if (current) throw new Error('Run sf logout before replacing the remembered session.')
+        await save(session.refreshToken)
+      },
+      save,
+      remove: () => store.remove(),
+    }
+  }
+
   const agent = createAgent({
     ...handoff,
+    persistence,
     socket,
     home,
     device: await deviceId(home),

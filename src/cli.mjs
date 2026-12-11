@@ -2,7 +2,7 @@
 // ShieldFive CLI (`sf`).
 //
 //   sf encrypt <folder>          encrypt each file locally (verified core demo)
-//   sf login [--idle=<hours>]    sign in once; an agent holds the session in memory
+//   sf login [--remember] [--idle=<hours>]    sign in once; an agent holds the session in memory
 //   sf status                    is an agent running, and for which account
 //   sf logout [--everywhere]     revoke the session and stop the agent
 //   sf push <folder>             encrypt and upload every file, once
@@ -16,6 +16,8 @@ import { webcrypto } from 'node:crypto'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
+import { webDavOptions, webDavReady } from './webdav/options.mjs'
+import { checkRememberedBackend, rememberedSessionStore } from './rememberedSession.mjs'
 import { storageOutput } from './storageOutput.mjs'
 import { assertAgentPlatform } from './agent/paths.mjs'
 import { promptHidden, promptLine } from './prompt.mjs'
@@ -26,7 +28,7 @@ function usage() {
     [
       'sf <command>',
       '',
-      '  login [--idle=<hours>]      sign in once and start an agent (default: locks after 8 h without use)',
+      '  login [--remember] [--idle=<hours>]      sign in once and start an agent (default: locks after 8 h without use)',
       '  status                      show whether an agent is running',
       '  doctor                      test API, clock, and storage connectivity',
       '  --verbose / --debug         show storage hostnames for push, sync and doctor',
@@ -48,7 +50,7 @@ function usage() {
       '                              earlier push made to the Bin [--dry-run] [--yes] [--delete]',
       '  sync <folder> [--watch]     upload new and changed files',
       '                              [--interval=<seconds>]  poll interval for --watch (default 5)',
-      '  serve webdav [--read-only]  serve your vault over loopback WebDAV [--port=<port>]',
+      '  serve webdav [--bind=<addr>] [--port=<port>] [--read-only]',
       '  verify <file>...            report whether each file is safely in your vault',
       '  encrypt <folder>            encrypt each file locally, upload nothing',
       '  inspect <folder>            count a migration source recursively; upload nothing',
@@ -223,7 +225,7 @@ async function chooseAuth({ push = false } = {}) {
 }
 
 // Start the agent as a detached child and hand it the session over stdin.
-async function launchAgent({ session, rootKey, config, idleMs }) {
+async function launchAgent({ session, rootKey, config, idleMs, remember }) {
   const { spawn } = await import('node:child_process')
   const { fileURLToPath } = await import('node:url')
 
@@ -280,6 +282,7 @@ async function launchAgent({ session, rootKey, config, idleMs }) {
         rootKey: Buffer.from(rootKey).toString('base64'),
         config,
         idleMs,
+        remember,
       }),
     )
   })
@@ -301,9 +304,37 @@ function readIdle(flags) {
   return { hours, ms: Math.round(hours * 3_600_000) }
 }
 
+function sessionStore() {
+  return rememberedSessionStore({ passphrase: process.env.SF_SESSION_PASSPHRASE })
+}
+
+async function resumeRememberedAgent() {
+  const record = await sessionStore().read()
+  if (!record) return null
+  const config = backendConfig()
+  checkRememberedBackend(record, config)
+  const rootKey = Buffer.from(record.rootKey, 'base64')
+  try {
+    await launchAgent({
+      session: { userId: record.userId, refreshToken: record.refreshToken },
+      rootKey, config, idleMs: record.idleMs,
+      remember: { resume: true, passphrase: process.env.SF_SESSION_PASSPHRASE },
+    })
+  } finally {
+    rootKey.fill(0)
+  }
+  return runningAgent()
+}
+
 async function cmdLogin(flags) {
   assertAgentPlatform()
   const idle = readIdle(flags)
+  if (flags.remember !== undefined && flags.remember !== true) throw new Error('Use --remember without a value.')
+  const remember = flags.remember === true
+  const passphrase = process.env.SF_SESSION_PASSPHRASE
+  if (remember && (process.platform !== 'darwin' || passphrase !== undefined) && !(passphrase?.length >= 16)) {
+    throw new Error('Set SF_SESSION_PASSPHRASE to a strong passphrase of at least 16 characters for file storage.')
+  }
 
   const existing = await runningAgent()
   if (existing) {
@@ -313,6 +344,7 @@ async function cmdLogin(flags) {
     )
     return
   }
+  if (await sessionStore().read()) throw new Error('Run sf logout before starting a new session.')
   if (!process.stdin.isTTY) {
     throw new Error(
       'sf login needs an interactive terminal. It prompts for your password ' +
@@ -344,12 +376,19 @@ async function cmdLogin(flags) {
     password: vaultPassword,
   })
 
-  const started = await launchAgent({ session: { ...session, email: email.toLowerCase() }, rootKey, config: cfg, idleMs: idle.ms })
-  rootKey.fill(0)
+  let started
+  try {
+    started = await launchAgent({
+      session: { ...session, email: email.toLowerCase() }, rootKey, config: cfg,
+      idleMs: idle.ms, remember: remember ? { passphrase } : undefined,
+    })
+  } finally {
+    rootKey.fill(0)
+  }
 
   process.stdout.write(
-    `Logged in as ${email}. The agent (pid ${started.pid}) holds the session in memory ` +
-      `only and locks after ${idle.hours} h without activity. ` +
+    `Logged in as ${email}. The agent (pid ${started.pid}) locks after ${idle.hours} h without activity. ` +
+      (remember ? 'The session is remembered for WebDAV restarts. ' : 'The session is held in memory only. ') +
       'Run sf logout to end it.\n',
   )
 }
@@ -374,13 +413,17 @@ async function cmdLogout(flags) {
   const everywhere = flags.everywhere === true
   let result
   try {
-    result = await request('logout', { everywhere }, { timeoutMs: 15_000 })
+    result = await request('logout', { everywhere }, { timeoutMs: 30_000 })
   } catch (err) {
     if (err instanceof AgentUnavailableError) {
-      process.stdout.write('Not logged in: no agent is running.\n')
-      return
+      if (!await resumeRememberedAgent()) {
+        process.stdout.write('Not logged in: no agent is running.\n')
+        return
+      }
+      result = await request('logout', { everywhere }, { timeoutMs: 30_000 })
+    } else {
+      throw err
     }
-    throw err
   }
 
   if (result.sessionRevoked) {
@@ -884,18 +927,26 @@ async function cmdWebDav(flags) {
   if (flags['read-only'] !== undefined && flags['read-only'] !== true) {
     throw new Error('Use --read-only without a value')
   }
-  if (Object.keys(flags).some((name) => !['port', 'read-only', 'allow-legacy-login'].includes(name))) {
+  if (Object.keys(flags).some((name) => !['port', 'bind', 'username', 'password', 'read-only', 'allow-legacy-login'].includes(name))) {
     throw new Error('Unsupported WebDAV flag')
   }
-  const options = { port: Number(value), readOnly: flags['read-only'] === true }
+  const { loopback, ...dav } = webDavOptions({
+    bind: flags.bind,
+    username: flags.username ?? process.env.SF_WEBDAV_USERNAME,
+    password: flags.password ?? process.env.SF_WEBDAV_PASSWORD,
+  })
+  const options = { ...dav, port: Number(value), readOnly: flags['read-only'] === true }
+  if (!loopback) {
+    process.stderr.write('Warning: WebDAV uses plain HTTP. Basic credentials and files cross the network in clear text unless you put TLS in front.\n')
+  }
   const controller = new AbortController()
   const signals = ['SIGINT', 'SIGTERM', ...(process.platform === 'win32' ? [] : ['SIGHUP'])]
   const stop = () => controller.abort()
   for (const signal of signals) process.on(signal, stop)
   try {
-    const agent = await runningAgentWithWarning()
+    const agent = await runningAgentWithWarning() ?? await resumeRememberedAgent()
     if (agent) {
-      if (!agent.webdav) throw new Error('Run sf logout and sf login to start the upgraded agent.')
+      if (!agent.webdav || ((!loopback || options.username !== undefined || flags.bind !== undefined) && !agent.webdavBind)) throw new Error('Run sf logout and sf login to start the upgraded agent.')
       const { request } = await import('./agent/client.mjs')
       await request('webdav', options, {
         timeoutMs: 0, signal: controller.signal, onProgress: (line) => stdout(`${line}\n`),
@@ -912,7 +963,7 @@ async function cmdWebDav(flags) {
         apiBaseUrl: cfg.apiBaseUrl, rootKey: session.rootKey,
         accessToken: createSessionTokens({ ...session, refresh: session.refreshSession }),
         ...options, signal: controller.signal,
-        onReady: ({ url, credentials }) => stdout(`WebDAV: ${url}\nCredentials file: ${credentials}\n`),
+        onReady: (ready) => stdout(`${webDavReady(ready)}\n`),
       })
     } finally {
       session.rootKey.fill(0)
@@ -964,8 +1015,9 @@ function parseArgs(argv) {
   const flags = {}
   for (const token of argv) {
     if (token.startsWith('--')) {
-      const [key, value] = token.slice(2).split('=')
-      flags[key] = value === undefined ? true : value
+      const equals = token.indexOf('=')
+      if (equals === -1) flags[token.slice(2)] = true
+      else flags[token.slice(2, equals)] = token.slice(equals + 1)
     } else {
       positionals.push(token)
     }
@@ -1033,7 +1085,7 @@ async function main() {
       intervalMs: Math.round(intervalSec * 1000),
     }, flags)
   } else if (cmd === 'serve') {
-    if (folder !== 'webdav' || positionals.length !== 1) throw new Error('Usage: sf serve webdav [--read-only] [--port=<port>]')
+    if (folder !== 'webdav' || positionals.length !== 1) throw new Error('Usage: sf serve webdav [--bind=<addr>] [--port=<port>] [--read-only]')
     await cmdWebDav(flags)
   } else if (cmd === 'verify') {
     await cmdVerify(positionals)

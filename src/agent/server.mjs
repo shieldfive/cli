@@ -9,6 +9,7 @@ import { chmod, lstat, open, readFile, rm, stat } from 'node:fs/promises'
 import { connect, createServer } from 'node:net'
 import { basename, dirname, join } from 'node:path'
 
+import { webDavReady } from '../webdav/options.mjs'
 import { refreshAccessToken, revokeSession } from '../auth.mjs'
 import { MANIFEST_NAME, scanFiles } from '../sync.mjs'
 import { API_REQUEST_TIMEOUT_MS, networkRequest, readJson } from '../network.mjs'
@@ -84,6 +85,7 @@ export function createAgent({
   log = () => {},
   onStop = () => {},
   stopBudgetMs = STOP_NETWORK_BUDGET_MS,
+  persistence,
 }) {
   if (!session?.refreshToken) {
     throw new AgentError(
@@ -112,6 +114,7 @@ export function createAgent({
     expiresAt: session.expiresAt,
   }
   let refreshing = null
+  let pendingSave = null
   let server = null
   let idleTimer = null
   let inFlight = 0
@@ -140,25 +143,37 @@ export function createAgent({
   // refresh now even if it has not reached its expiry margin.
   async function accessToken({ forceRefresh = false } = {}) {
     assertRunning('before this request could run')
-    if (!forceRefresh && tokens.expiresAt && now() / 1000 < tokens.expiresAt - REFRESH_MARGIN_S) {
+    if (!forceRefresh && !pendingSave && tokens.expiresAt && now() / 1000 < tokens.expiresAt - REFRESH_MARGIN_S) {
       return tokens.access
     }
     // Single flight. Supabase rotates refresh tokens, and presenting the same
     // one twice outside its short grace window revokes the whole session, so
     // three requests arriving at an expired token must share one refresh.
-    refreshing ??= refreshAccessToken({
-      supabaseUrl: config.supabaseUrl,
-      anonKey: config.anonKey,
-      refreshToken: tokens.refresh,
-      fetchImpl,
-      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
-    })
-      .then((s) => {
-        // A refresh that lands after stop() wiped the tokens must not put them
-        // back.
-        if (!stopping) tokens = { access: s.accessToken, refresh: s.refreshToken, expiresAt: s.expiresAt }
-        return s.accessToken
+    refreshing ??= (async () => {
+      if (pendingSave) {
+        await persistence.save(pendingSave)
+        pendingSave = null
+        return tokens.access
+      }
+      const held = tokens
+      const s = await refreshAccessToken({
+        supabaseUrl: config.supabaseUrl,
+        anonKey: config.anonKey,
+        refreshToken: held.refresh,
+        fetchImpl,
+        signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
       })
+      // Mutate the held object so concurrent logout sees the rotated token.
+      held.access = s.accessToken
+      held.refresh = s.refreshToken
+      held.expiresAt = s.expiresAt
+      if (persistence) {
+        pendingSave = s.refreshToken
+        await persistence.save(pendingSave)
+        pendingSave = null
+      }
+      return s.accessToken
+    })()
       .catch((err) => {
         if (err.status === 400 || err.status === 401) {
           // Revoked elsewhere, or reused. Nothing this agent holds will work
@@ -343,6 +358,7 @@ export function createAgent({
           nativeDirectFallback: true,
           pushInventory: true,
           webdav: true,
+          webdavBind: true,
           account: session.userId,
           idleLocksInSec: Math.max(0, Math.round((idleDeadline - now()) / 1000)),
           pid: process.pid,
@@ -448,14 +464,15 @@ export function createAgent({
         const controller = new AbortController()
         webdav = controller
         try {
+          if (!tokens.access || pendingSave) await accessToken()
           const { serveWebDav } = await import('../webdav/http.mjs')
           await serveWebDav({
             apiBaseUrl: config.apiBaseUrl, accessToken, rootKey: key,
             ...req.args, signal: AbortSignal.any([signal, controller.signal]),
             onActivity: touch,
-            onReady: ({ url, credentials }) => {
+            onReady: (ready) => {
               touch()
-              progress?.(`WebDAV: ${url}\nCredentials file: ${credentials}`)
+              progress?.(webDavReady(ready))
             },
           })
         } finally {
@@ -598,7 +615,7 @@ export function createAgent({
     })
   }
 
-  function stop(reason, { revoke = true, everywhere = false } = {}) {
+  function stop(reason, { revoke = !persistence || reason === 'logout', everywhere = false } = {}) {
     if (stopping) return stopping
     stopping = (async () => {
       clearTimeout(idleTimer)
@@ -627,7 +644,12 @@ export function createAgent({
           controller.signal.addEventListener('abort', () => resolve({ revoked: false, status: 0 }), { once: true }),
         )
         try {
-          result = await Promise.race([revokeHeld(held, everywhere, controller.signal), outOfTime])
+          const revokeAfterRefresh = async () => {
+            await refreshing?.catch(() => {})
+            controller.signal.throwIfAborted()
+            return revokeHeld(held, everywhere, controller.signal)
+          }
+          result = await Promise.race([revokeAfterRefresh(), outOfTime])
         } catch {
           // Unreachable. status stays 0, which callers report as "could not reach
           // the server", distinct from a refusal.
@@ -636,9 +658,15 @@ export function createAgent({
         }
       }
 
+      let removalError
+      if (persistence) await refreshing?.catch(() => {})
+      if (persistence && reason === 'logout') {
+        try { await persistence.remove() } catch (error) { removalError = error }
+      }
       await releaseLock()
       log(`agent stopped (${reason})`)
       onStop(reason, result)
+      if (removalError) throw removalError
       return result
     })()
     return stopping
@@ -660,6 +688,8 @@ export function createAgent({
         // a leftover from an agent that died.
         await rm(socket, { force: true })
 
+        const restoredToken = await persistence?.start()
+        if (restoredToken) tokens.refresh = restoredToken
         server = createServer(onConnection)
         await new Promise((resolve, reject) => {
           server.once('error', reject)

@@ -24,11 +24,10 @@ A long-running `sf agent`, in the style of `ssh-agent`.
 
 - `sf login` prompts for the password (hidden) and, if enrolled, a TOTP code,
   signs in, unwraps the root key, and hands the session and the key to a
-  detached agent process. No password, token or key is written to disk.
-- The agent keeps the root key and the refresh token **in memory only** and
-  listens on a Unix domain socket in a directory only the user can enter.
+  detached agent process. The default login keeps credentials in memory.
+- The agent listens on a Unix domain socket in a directory only the user can enter.
 - The socket controls uploads and verification and can start a credentialed
-  loopback WebDAV listener for the life of its control connection. The socket
+  WebDAV listener for the life of its control connection. The socket
   does not send vault keys. See [the WebDAV design](webdav-rclone-design.md).
 - `sf logout` revokes the session server-side, overwrites the key buffers, and
   exits. `sf logout --everywhere` revokes every session on the account. The
@@ -39,13 +38,14 @@ A long-running `sf agent`, in the style of `ssh-agent`.
   If both `SF_EMAIL` and `SF_PASSWORD` are set, the CLI displays the agent account
   and asks you to remove the environment credentials.
 
-### Why not store the credential in the OS keychain
+### Optional remembered sessions
 
-A keychain item created by a Node script is readable by any Node script running
-as the user, because the macOS keychain ACL is bound to the binary (`node`), not
-to the script. It would also put the secret at rest, in backups and disk images.
-An agent holds nothing at rest, loses everything on reboot or logout, and can be
-asked to act without ever being asked to disclose.
+`sf login --remember` protects the refresh token and vault root key using the
+macOS Keychain or a passphrase-encrypted file. The same agent lock covers
+session startup, refresh-token rotation and logout. On idle lock or process
+shutdown, the agent wipes its working keys and keeps the remembered session
+for a future WebDAV start. A process with access to the saved credentials can
+resume the stepped-up session. See the [security trade-off](../README.md#remember-a-session-for-unattended-webdav).
 
 ### Why a refresh token survives two-factor
 
@@ -58,8 +58,8 @@ two-factor account until the session is revoked.
 
 Measured on production, 2026-09-14: 0 of 120 sessions carry `not_after`, and the
 oldest is 39.6 days old. Sessions are not time-boxed. A leaked refresh token
-would be valid until someone signs it out, which is why it never touches disk
-and why `sf logout` revokes rather than merely forgetting it.
+would be valid until someone signs it out. `sf logout` revokes the session and
+removes any saved credentials.
 
 ## The ledger
 
@@ -122,7 +122,7 @@ Newline-delimited JSON over the socket. One request, one response.
 | `status` | — | `{unlocked, account, idleLocksInSec}` |
 | `upload` | `{path}` | `{fileId, size, matchesFileNow}` |
 | `sync` | `{folder}` | `{uploaded, skipped, failed, changed, errors}` |
-| `webdav` | `{port, readOnly}` | progress event with the loopback URL and private credential-file path, followed by completion on listener close |
+| `webdav` | `{port, bind, readOnly, username, password}` | progress event with the URL and any generated credentials, followed by completion on listener close |
 | `verify` | `{paths}` (≤ 500) | per path: `verified` · `missing` · `changed_since_upload` · `not_in_ledger` · `unreadable` |
 | `lock` | — | `{locked, sessionRevoked, revokeStatus}` |
 | `logout` | `{everywhere}` | `{loggedOut, everywhere, sessionRevoked, revokeStatus}` |
