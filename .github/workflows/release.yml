@@ -30,6 +30,7 @@ on:
   push:
     tags:
       - 'v*'
+      - 'image-v*'
   workflow_dispatch:
     inputs:
       ref:
@@ -42,6 +43,7 @@ permissions:
 
 jobs:
   publish:
+    if: github.event_name != 'push' || !startsWith(github.ref_name, 'image-v')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -117,7 +119,8 @@ jobs:
           npm publish --provenance --access public --tag "$CHANNEL"
 
   image:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # A signed image-vX.Y.Z tag can rebuild the container for an existing npm version.
+    if: always() && github.event_name == 'push' && github.ref_type == 'tag' && (needs.publish.result == 'success' || startsWith(github.ref_name, 'image-v'))
     needs: publish
     runs-on: ubuntu-latest
     permissions:
@@ -131,14 +134,25 @@ jobs:
           persist-credentials: false
 
       - name: Verify the release signature and checkout
+        id: image-version
         env:
           TAG_REF: ${{ github.ref }}
+          TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           allowed="$RUNNER_TEMP/shieldfive-release-signers"
           echo 'shieldfive-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBxA+NQBWsvuOrNcVd2IvnnUliY3CnTM0tMRU2EWUOqK' > "$allowed"
-          git -c gpg.ssh.allowedSignersFile="$allowed" verify-tag "$TAG_REF"
-          test "$(git rev-parse "$TAG_REF^{commit}")" = "$(git rev-parse HEAD)"
+          # Checkout can populate the local tag ref with the peeled commit.
+          # Fetch the signed tag object into its own ref and match its commit to HEAD.
+          git fetch --no-tags origin "$TAG_REF:refs/shieldfive-release/tag"
+          git -c gpg.ssh.allowedSignersFile="$allowed" verify-tag refs/shieldfive-release/tag
+          test "$(git rev-parse 'refs/shieldfive-release/tag^{commit}')" = "$(git rev-parse HEAD)"
+
+          version="${TAG_NAME#image-}"
+          version="${version#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]
+          test "$version" = "$(jq -r .version package.json)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
@@ -149,29 +163,28 @@ jobs:
       - name: Build and publish the image
         env:
           GHCR_TOKEN: ${{ github.token }}
-          VERSION_TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.image-version.outputs.version }}
           REVISION: ${{ github.sha }}
         run: |
           set -euo pipefail
           image=ghcr.io/shieldfive/cli
-          version="${VERSION_TAG#v}"
-          tags=(--tag "$image:$version")
-          if [[ "$version" != *-* ]]; then
+          tags=(--tag "$image:$VERSION")
+          if [[ "$VERSION" != *-* ]]; then
             tags+=(--tag "$image:latest")
           fi
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx build --platform linux/amd64,linux/arm64 \
             --label org.opencontainers.image.source=https://github.com/shieldfive/cli \
-            --label "org.opencontainers.image.version=$version" \
+            --label "org.opencontainers.image.version=$VERSION" \
             --label "org.opencontainers.image.revision=$REVISION" \
             "${tags[@]}" --push .
 
       - name: Smoke-test the published image
         env:
-          VERSION_TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.image-version.outputs.version }}
         run: |
           set -euo pipefail
-          image="ghcr.io/shieldfive/cli:${VERSION_TAG#v}"
+          image="ghcr.io/shieldfive/cli:$VERSION"
           docker buildx imagetools inspect "$image" --raw | jq -e '
             [.manifests[].platform | select(.os == "linux") | .architecture] |
             sort == ["amd64","arm64"]'

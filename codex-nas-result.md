@@ -5,3 +5,9 @@
 - Official rclone 1.76.0 on macOS arm64 ran against a real HTTP listener bound to `0.0.0.0` with its same-origin Referer supplied via `--header`. The round-trip exercised copy, sync, download verification, and encrypted remote rename and delete. The targeted suite passed 15 tests, with litmus and Windows WebClient skipped.
 - The remembered-session tests verified owner-only modes, encrypted contents, rejection of permissive modes, and the TrueNAS remediation text. TrueNAS ACL instructions were checked against the vendor documentation. Physical TrueNAS hardware was unavailable.
 - The initial local Docker attempt reached apt and hit the existing Colima VM's full disk. Release CI verifies the signed tag against the pinned SSH signing key, builds the two GHCR platforms, and smoke-tests the published manifest and CLI.
+
+## Release verification
+
+- The signed npm release tag `v0.7.2` points to `9059637`. GitHub verified the commit signature. The npm job in [release run 49035389878](https://github.com/shieldfive/cli/actions/runs/49035389878) reported publishing `@shieldfive/cli@0.7.2` with [Sigstore provenance](https://search.sigstore.dev/?logIndex=4372100350).
+- The first image job stopped before building because checkout materialized the tag as a peeled commit. The image job now fetches the signed tag object explicitly. The signed `image-v0.7.2` tag releases the corrected container and keeps the original npm provenance intact.
+- A fresh arm64 Docker build in an isolated Colima profile passed a real container bootstrap and replacement against a local auth and vault fixture. The image ran `sf` by default. WebDAV logged in exactly once with TOTP and a separate vault password, with the session file owned by `568:568` in mode `0600`. A new container with the same volume and no sign-in credentials served WebDAV and refreshed the saved MFA session. Both containers accepted a same-origin Referer over HTTP. The image environment contained no `SF_*` entries.

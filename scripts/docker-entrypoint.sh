@@ -39,7 +39,7 @@ if [ "$(id -u)" -eq 0 ]; then
             exit 1
         fi
     fi
-    exec gosu "$uid:$gid" sf "$@"
+    exec gosu "$uid:$gid" env HOME="$HOME" sf "$@"
 fi
 
 if [ "$(id -u)" -ne "$uid" ] || [ "$(id -g)" -ne "$gid" ]; then
