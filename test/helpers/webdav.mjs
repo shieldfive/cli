@@ -13,7 +13,7 @@ import { createVault } from '../../src/webdav/vault.mjs'
 
 const CHUNK = 5 * 1024 * 1024
 
-export async function fixture({ readOnly = false, pageSize = 100, beforeSession, beforeMove, batch = false, separateProcess = false } = {}) {
+export async function fixture({ readOnly = false, pageSize = 100, beforeSession, beforeMove, batch = false, separateProcess = false, lan = false } = {}) {
   const rootKey = randomBytes(32)
   const files = new Map()
   const folders = new Map()
@@ -148,6 +148,7 @@ export async function fixture({ readOnly = false, pageSize = 100, beforeSession,
   let task
   let child
   let connection
+  const lanCredentials = lan ? { username: 'rclone-fixture', password: randomBytes(24).toString('hex') } : null
   const stateDirectory = await mkdtemp(join(tmpdir(), 'shieldfive-dav-fixture-'))
   async function startBridge() {
     const propertyDirectory = join(stateDirectory, 'props')
@@ -165,6 +166,7 @@ export async function fixture({ readOnly = false, pageSize = 100, beforeSession,
     const ready = new Promise((resolve) => { onReady = resolve })
     task = serveWebDav({
       propertyDirectory, uploadDirectory,
+      ...(lanCredentials && { bind: '0.0.0.0', ...lanCredentials }),
       apiBaseUrl, accessToken: 'test-bearer', rootKey, signal: controller.signal, onReady, readOnly,
       makeVault(options) {
         return createVault({
@@ -191,7 +193,8 @@ export async function fixture({ readOnly = false, pageSize = 100, beforeSession,
     return setConnection(await Promise.race([ready, task]))
   }
   async function setConnection({ url, credentials }) {
-    const { username, password } = JSON.parse(await readFile(credentials))
+    const { username, password } = lanCredentials ?? JSON.parse(await readFile(credentials))
+    if (lan) url = url.replace('0.0.0.0', '127.0.0.1')
     const authorization = 'Basic ' + Buffer.from(username + ':' + password).toString('base64')
     connection = { url, credentials, username, password, authorization }
     return connection

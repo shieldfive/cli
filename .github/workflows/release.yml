@@ -71,17 +71,16 @@ jobs:
       - name: Resolve version and verify it matches the tag
         id: ver
         env:
-          # Untrusted input (workflow_dispatch ref / pushed tag name) is passed
-          # via env and never interpolated into the shell — git ref names permit
-          # `$()`, backticks, `;`, `|`, `&`, so a `${{ ... }}` interpolation here
-          # is a command-injection sink in the job that holds id-token:write. Mirrors dist-tag.yml. (Security audit SF-01, 2026-07.)
+          # Pass untrusted tag names via the environment, never by interpolating
+          # them directly into shell code.
           TAG_REF: ${{ github.event.inputs.ref || github.ref_name }}
         run: |
           PKG_VERSION="$(node -p "require('./package.json').version")"
           TAG_VERSION="${TAG_REF#v}"
           # Defense in depth: reject any version that is not a clean semver
           # string, so no shell metacharacters can flow from package.json into
-          # the later `${{ steps.ver.outputs.version }}` uses (npm view / publish).
+          # the later npm view and publish steps.
+
           semver_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
           if [[ ! "$PKG_VERSION" =~ $semver_re ]]; then
             echo "::error::package.json version is not a clean semver string"
@@ -116,3 +115,65 @@ jobs:
           # OIDC: npm exchanges this job's GitHub identity for a short-lived
           # publish credential. Nothing long-lived exists to leak.
           npm publish --provenance --access public --tag "$CHANNEL"
+
+  image:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the release signature and checkout
+        env:
+          TAG_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          allowed="$RUNNER_TEMP/shieldfive-release-signers"
+          echo 'shieldfive-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBxA+NQBWsvuOrNcVd2IvnnUliY3CnTM0tMRU2EWUOqK' > "$allowed"
+          git -c gpg.ssh.allowedSignersFile="$allowed" verify-tag "$TAG_REF"
+          test "$(git rev-parse "$TAG_REF^{commit}")" = "$(git rev-parse HEAD)"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build and publish the image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          VERSION_TAG: ${{ github.ref_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/shieldfive/cli
+          version="${VERSION_TAG#v}"
+          tags=(--tag "$image:$version")
+          if [[ "$version" != *-* ]]; then
+            tags+=(--tag "$image:latest")
+          fi
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --label org.opencontainers.image.source=https://github.com/shieldfive/cli \
+            --label "org.opencontainers.image.version=$version" \
+            --label "org.opencontainers.image.revision=$REVISION" \
+            "${tags[@]}" --push .
+
+      - name: Smoke-test the published image
+        env:
+          VERSION_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/shieldfive/cli:${VERSION_TAG#v}"
+          docker buildx imagetools inspect "$image" --raw | jq -e '
+            [.manifests[].platform | select(.os == "linux") | .architecture] |
+            sort == ["amd64","arm64"]'
+          docker run --rm "$image" --help | grep -F 'sf <command>'
+          docker run --rm -e PUID=568 -e PGID=568 "$image" status | grep -i 'not logged in'

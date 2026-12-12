@@ -11,10 +11,10 @@ import { fixture } from './helpers/webdav.mjs'
 
 const run = promisify(execFile)
 
-test('rclone WebDAV and crypt remotes round-trip files by value', {
+test('rclone WebDAV and crypt remotes round-trip files over LAN with a same-origin Referer', {
   skip: !process.env.SF_TEST_RCLONE, timeout: 600_000,
 }, async (t) => {
-  const f = await fixture()
+  const f = await fixture({ lan: true })
   t.after(() => f.stop())
   const directory = await mkdtemp(join(tmpdir(), 'shieldfive-rclone-test-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -28,7 +28,7 @@ test('rclone WebDAV and crypt remotes round-trip files by value', {
     '[dav]', 'type = webdav', 'vendor = other', `url = ${f.url}`,
     `user = ${f.username}`, `pass = ${obscured.trim()}`, '',
   ].join('\n'), { mode: 0o600 })
-  const rclone = (...args) => run('rclone', ['--config', config, ...args], { timeout: 180_000 })
+  const rclone = (...args) => run('rclone', ['--config', config, '--header', `Referer: ${f.url}`, ...args], { timeout: 180_000 })
   const largeMiB = process.env.SF_TEST_RCLONE_NFS ? 50 : 6
   const names = ['zero', 'résumé 日本語', 'sub/large.mp4']
   for (let i = 0; i < 16; i++) names.push(`sub/small-${i}`)

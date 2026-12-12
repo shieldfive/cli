@@ -5,3 +5,5 @@
 !.npmrc
 !src/
 !src/**
+!scripts/
+!scripts/docker-entrypoint.sh

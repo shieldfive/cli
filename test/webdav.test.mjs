@@ -351,6 +351,20 @@ test('explicit LAN credentials protect DAV and foreign absolute destinations are
   const authorization = 'Basic ' + Buffer.from('nas:a-strong-fixture-password').toString('base64')
   assert.equal((await request(endpoint, { method: 'OPTIONS', headers: { authorization: 'Basic Zm9vOmJhcg==' } })).statusCode, 401)
   assert.equal((await request(endpoint, { method: 'OPTIONS', headers: { authorization } })).statusCode, 200)
+  const withHeaders = async (headers) =>
+    (await request(endpoint, { method: 'OPTIONS', headers: { authorization, ...headers } })).statusCode
+  assert.equal(await withHeaders({ referer: endpoint + 'folder?x=1' }), 200)
+  assert.equal(await withHeaders({ host: 'nas.example:8765', referer: 'http://nas.example:8765/' }), 200)
+  for (const referer of [
+    'http://foreign.example/', 'http://nas.example:8766/', 'https://nas.example:8765/',
+    'http://nas.example:8765@foreign.example/', 'http://nas.example:8765.evil.example/',
+    '/relative', 'null', 'http://[', ['http://nas.example:8765/', 'http://foreign.example/'],
+  ]) {
+    assert.equal(await withHeaders({ host: 'nas.example:8765', referer }), 403, String(referer))
+  }
+  assert.equal(await withHeaders({ referer: endpoint, origin: new URL(endpoint).origin }), 403)
+  assert.equal(await withHeaders({ referer: endpoint, 'sec-fetch-site': 'same-origin' }), 403)
+  assert.equal(await withHeaders({ referer: endpoint, forwarded: 'host=nas.example' }), 403)
   assert.equal((await request(endpoint, { method: 'OPTIONS', headers: { authorization, 'X-Forwarded-Host': 'nas.example' } })).statusCode, 403)
   assert.equal((await request(endpoint + 'file', { method: 'MOVE', headers: {
     authorization, Destination: 'https://other.example/file',

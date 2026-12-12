@@ -247,3 +247,124 @@ test('remembered WebDAV rotates its refresh token after restart and logout revok
   assert.equal(await store.read(), null)
   assert.deepEqual(seen, ['original', 'refresh-1', 'Bearer access-2'])
 })
+
+test('WebDAV environment bootstrap remembers the MFA session and restarts without login credentials', async (t) => {
+  const { request } = await import('undici')
+  const { rememberedSessionStore } = await import('../src/rememberedSession.mjs')
+  const home = await mkdtemp('/tmp/sfi-bootstrap-')
+  const passphrase = 'portable-docker-bootstrap-passphrase'
+  const store = rememberedSessionStore({ home, passphrase })
+  const password = 'fixture-login-password'
+  const vaultPassword = 'fixture-vault-password'
+  const rootKey = Buffer.alloc(32, 99)
+  const salt = Buffer.alloc(16, 11)
+  const iv = Buffer.alloc(12, 12)
+  const material = await webcrypto.subtle.importKey('raw', Buffer.from(vaultPassword), 'PBKDF2', false, ['deriveKey'])
+  const wrappingKey = await webcrypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: 1000, hash: 'SHA-256' }, material,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt'],
+  )
+  const wrapped = await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv }, wrappingKey, rootKey)
+  const user = { id: ACCOUNT, factors: [{ id: 'totp', factor_type: 'totp', status: 'verified' }] }
+  const token = (aal) => [
+    { alg: 'HS256', typ: 'JWT' }, { sub: ACCOUNT, aal, exp: Math.floor(Date.now() / 1000) + 3600 },
+  ].map((part) => Buffer.from(JSON.stringify(part)).toString('base64url')).concat('fixture').join('.')
+  const aal1 = token('aal1')
+  const aal2 = token('aal2')
+  const seen = []
+  const stub = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = raw && JSON.parse(raw)
+    const json = (value) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
+    if (req.url === '/api/auth/salt') return json({ authVersion: 1, authSalt: salt.toString('base64') })
+    if (req.url === '/api/mobile/auth/login') {
+      seen.push(body)
+      return json({ accessToken: aal1, refreshToken: 'pre-mfa' })
+    }
+    if (req.url === '/auth/v1/user') return json(user)
+    if (req.url === '/auth/v1/factors/totp/challenge') return json({ id: 'challenge' })
+    if (req.url === '/auth/v1/factors/totp/verify') {
+      seen.push(body)
+      return json({ access_token: aal2, refresh_token: 'post-mfa', expires_in: 3600, user })
+    }
+    if (req.url === '/api/vault-key') {
+      seen.push(req.headers.authorization)
+      return json({
+        ukKdf: 'pbkdf2-sha256', ukIterations: 1000, ukSalt: salt.toString('base64'), ukIv: iv.toString('base64'),
+        rkWrappedByUk: Buffer.from(wrapped).toString('base64'),
+      })
+    }
+    if (req.url.startsWith('/auth/v1/token?')) {
+      seen.push(body.refresh_token)
+      return json({ access_token: aal2, refresh_token: 'rotated', expires_in: 3600 })
+    }
+    res.writeHead(404).end()
+  })
+  t.after(async () => {
+    stub.close()
+    await rm(home, { recursive: true, force: true })
+  })
+  await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${stub.address().port}`
+  const env = {
+    PATH: process.env.PATH, HOME: home, SF_SESSION_PASSPHRASE: passphrase,
+    SF_API_BASE_URL: base, SF_SUPABASE_URL: base, SF_SUPABASE_ANON_KEY: 'anon',
+    SF_WEBDAV_AUTO_LOGIN: '1', SF_WEBDAV_USERNAME: 'dav', SF_WEBDAV_PASSWORD: 'fixture-dav-password',
+    // Node 20 gates the WebSocket required by the installed Supabase SDK.
+    ...(typeof WebSocket === 'undefined' && { NODE_OPTIONS: '--experimental-websocket' }),
+  }
+
+  for (const [extra, expectedRefresh] of [
+    [{ SF_EMAIL: 'nas@example.test', SF_PASSWORD: password, SF_VAULT_PASSWORD: vaultPassword, SF_TOTP_CODE: '123456' }, 'post-mfa'],
+    [{}, 'rotated'],
+  ]) {
+    const bridge = spawn(process.execPath, [CLI, 'serve', 'webdav', '--bind=0.0.0.0'], { env: { ...env, ...extra } })
+    let agentPid
+    try {
+      let stderr = ''
+      bridge.stderr.on('data', (chunk) => { stderr += chunk })
+      const url = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`WebDAV did not start: ${stderr}`)), 15_000)
+        let stdout = ''
+        bridge.stdout.on('data', (chunk) => {
+          stdout += chunk
+          const match = /WebDAV: http:\/\/0\.0\.0\.0:(\d+)\//.exec(stdout)
+          if (match) {
+            clearTimeout(timer)
+            resolve(`http://127.0.0.1:${match[1]}/`)
+          }
+        })
+        bridge.once('exit', () => {
+          clearTimeout(timer)
+          reject(new Error(`WebDAV exited: ${stderr}`))
+        })
+      })
+      const status = await run(process.execPath, [CLI, 'status'], { env })
+      agentPid = Number(/Agent pid (\d+)/.exec(status.stdout)[1])
+      const authorization = 'Basic ' + Buffer.from('dav:fixture-dav-password').toString('base64')
+      assert.equal((await request(url, { method: 'OPTIONS', headers: { authorization, referer: url } })).statusCode, 200)
+      const record = await store.read()
+      assert.equal(record.refreshToken, expectedRefresh)
+      assert.equal(record.rootKey, rootKey.toString('base64'))
+    } finally {
+      if (agentPid) process.kill(agentPid, 'SIGTERM')
+      if (bridge.exitCode === null) {
+        const done = exited(bridge, 10_000)
+        bridge.kill('SIGTERM')
+        await done
+      }
+      if (agentPid) {
+        const runDir = join(home, '.shieldfive', 'run')
+        const deadline = Date.now() + 5_000
+        while (await access(join(runDir, 'agent.lock')).then(() => true, () => false)) {
+          assert.ok(Date.now() < deadline, 'agent did not release its lock')
+          await new Promise((resolve) => setTimeout(resolve, 25))
+        }
+      }
+    }
+  }
+  assert.deepEqual(seen, [
+    { email: 'nas@example.test', password }, { challenge_id: 'challenge', code: '123456' }, `Bearer ${aal2}`, 'post-mfa',
+  ])
+})

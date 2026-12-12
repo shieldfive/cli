@@ -4,7 +4,7 @@ import { constants } from 'node:fs'
 import { open, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { assertPrivateDir, ensurePrivateDir, shieldfiveHome } from './agent/paths.mjs'
+import { assertPrivateDir, ensurePrivateDir, shieldfiveHome, UnsafeDirectoryError } from './agent/paths.mjs'
 
 const deriveKey = promisify(scrypt)
 const service = 'com.shieldfive.cli.remembered-session'
@@ -67,19 +67,38 @@ export function rememberedSessionStore({ home, passphrase, platform = process.pl
   const file = join(directory, 'session')
   const keychainHome = shieldfiveHome(home)
 
+  function permissionsError(cause) {
+    return new Error(
+      `Cannot use the remembered session at ${file} as UID ${process.getuid()}. ` +
+      'On TrueNAS, use a dedicated dataset with ACL Type set to POSIX. ' +
+      'Set the remembered directory and session file owner to the WebDAV service user ' +
+      '(for example apps, UID 568), then set their modes to 0700 and 0600 respectively. ' +
+      'Use a regular file, and run sf login --remember as the same user with the same HOME as the service. ' +
+      'See docs/webdav-nas.md.',
+      { cause },
+    )
+  }
+
   async function fileHandle() {
     try {
       await assertPrivateDir(directory)
       const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       const info = await handle.stat()
-      if (!info.isFile() || (info.mode & 0o777) !== 0o600 || info.uid !== process.getuid() || info.size > maxBytes) {
+      if (!info.isFile() || (info.mode & 0o777) !== 0o600 || info.uid !== process.getuid()) {
         await handle.close()
-        throw new Error('The remembered session must be an owner-only 0600 file.')
+        throw permissionsError()
+      }
+      if (info.size > maxBytes) {
+        await handle.close()
+        throw new Error('The remembered session file is too large.')
       }
       return handle
     } catch (error) {
-      if (error.code !== 'ENOENT') throw error
-      return null
+      if (error.code === 'ENOENT') return null
+      if (error instanceof UnsafeDirectoryError || ['EACCES', 'EPERM', 'ELOOP'].includes(error.code)) {
+        throw permissionsError(error)
+      }
+      throw error
     }
   }
 
@@ -112,7 +131,14 @@ export function rememberedSessionStore({ home, passphrase, platform = process.pl
         return
       }
       requirePassphrase()
-      await ensurePrivateDir(directory)
+      try {
+        await ensurePrivateDir(directory)
+      } catch (error) {
+        if (error instanceof UnsafeDirectoryError || ['EACCES', 'EPERM'].includes(error.code)) {
+          throw permissionsError(error)
+        }
+        throw error
+      }
       const plaintext = Buffer.from(JSON.stringify(record))
       const temporary = join(directory, randomBytes(16).toString('hex'))
       try {

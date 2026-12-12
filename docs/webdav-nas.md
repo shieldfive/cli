@@ -64,3 +64,81 @@ Run only one service instance per remembered volume. Keep the passphrase
 separate from backups of that volume. If the session is revoked remotely or
 the account requires a fresh sign-in, stop the service, run `logout` with the
 original passphrase to clear the saved record, then repeat setup.
+
+## TrueNAS SCALE
+
+Create a dedicated dataset for the remembered session, for example
+`/mnt/tank/shieldfive-session`. Under **Add Dataset → Advanced Options**,
+set **ACL Type** to **POSIX**. Give the service user sole access to this
+dataset. Use a new POSIX dataset if the existing path is on an NFSv4 ACL
+dataset. Keep the existing share's ACL settings. See the [TrueNAS dataset
+settings](https://www.truenas.com/docs/scale/datasets/datasets/).
+
+Set the dataset owner and group to `apps` (UID and GID 568 in this example)
+and its mode to `0700`. Remove any inherited/default ACL entries that grant
+access to other users. If a valid session was created by root **in the service's
+session directory**, stop WebDAV and repair ownership and modes on the POSIX
+dataset as an administrator. Substitute your dataset path.
+
+```sh
+sudo chown 568:568 /mnt/tank/shieldfive-session
+sudo chmod 0700 /mnt/tank/shieldfive-session
+# If a remembered session already exists:
+sudo chown 568:568 /mnt/tank/shieldfive-session/session
+sudo chmod 0600 /mnt/tank/shieldfive-session/session
+```
+
+If root logged in under its own home, sign in again using the WebDAV service
+account and the same `HOME` configured for the service. For a native install, use Node.js 22 or later.
+Prepare `/mnt/tank/sf-home` on a POSIX dataset, give UID 568 ownership,
+and open a shell as that user. Start the service with that
+same home. Set `SF_SESSION_PASSPHRASE` privately in the shell and configure
+the same passphrase in the service.
+
+```sh
+sudo -u apps env HOME=/mnt/tank/sf-home sh
+sf login --remember
+exit
+```
+
+For Docker Compose, use the official image. The `webdav` command starts
+`sf serve webdav --bind=0.0.0.0 --port=8765`. Set `PUID` and `PGID` to the
+service's dataset owner and group. The example uses read-only WebDAV.
+
+```yaml
+services:
+  webdav:
+    image: ghcr.io/shieldfive/cli:0.7.2
+    init: true
+    command: ["webdav", "--read-only"]
+    ports:
+      - "192.168.1.20:8765:8765" # Replace with the NAS LAN IP
+    environment:
+      PUID: "568"
+      PGID: "568"
+      SF_SESSION_PASSPHRASE: ${SF_SESSION_PASSPHRASE:?Set a session passphrase}
+      SF_WEBDAV_USERNAME: ${SF_WEBDAV_USERNAME:?Set a WebDAV username}
+      SF_WEBDAV_PASSWORD: ${SF_WEBDAV_PASSWORD:?Set a WebDAV password}
+      SF_EMAIL: ${SF_EMAIL:-}
+      SF_PASSWORD: ${SF_PASSWORD:-}
+      SF_VAULT_PASSWORD: ${SF_VAULT_PASSWORD:-}
+      SF_TOTP_CODE: ${SF_TOTP_CODE:-}
+    volumes:
+      - /mnt/tank/shieldfive-session:/home/node/.shieldfive/remembered
+    restart: unless-stopped
+```
+
+For the first startup, set `SF_EMAIL`, `SF_PASSWORD`, a fresh six-digit
+`SF_TOTP_CODE` if MFA is enabled, and `SF_VAULT_PASSWORD` if it differs from
+the sign-in password. Use the private `.env` file described above or supply
+the variables through your deployment environment. Run `docker compose up -d`
+and check `docker compose logs webdav`. After the first successful startup,
+remove the four sign-in variables and run
+`docker compose up -d --force-recreate webdav`. Keep the session passphrase
+and WebDAV credentials configured. The new container reuses the encrypted
+session on the dataset.
+
+To use an interactive first sign-in instead, leave the sign-in variables
+unset and run `docker compose run --rm webdav login --remember` before
+starting the service. Compose applies the same `PUID`, `PGID`, home and
+session mount to both commands.

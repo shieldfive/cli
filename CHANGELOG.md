@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.7.2 - 2026-12-12
+
+### Fixed
+
+- Accept same-origin Referer headers in LAN WebDAV mode for rclone.
+- Explain how to repair remembered-session permissions and ownership on TrueNAS.
+
+### Added
+
+- Publish the amd64 and arm64 CLI image to GHCR from signed release tags, with a WebDAV mode for unattended sign-in and encrypted session reuse.
+
 ## 0.7.1 - 2026-12-12
 
 ### Added

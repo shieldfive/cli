@@ -1,0 +1,7 @@
+# TrueNAS WebDAV release evidence
+
+- The WebDAV host checks accept the rclone Referer when its HTTP origin matches the request's Host. Tests reject a foreign host, mismatched port or scheme, duplicate or malformed Referer, Origin, browser Fetch Metadata and forwarded headers.
+- `npm test` on Node 22 completed with 256 passing tests and five skipped platform or external-client tests. An offline process integration test verifies initial environment sign-in, a separate vault password, TOTP step-up, encrypted storage of the stepped-up refresh token, and restart without the login credentials. The bootstrap test also passed with Node 20's experimental WebSocket enabled.
+- Official rclone 1.76.0 on macOS arm64 ran against a real HTTP listener bound to `0.0.0.0` with its same-origin Referer supplied via `--header`. The round-trip exercised copy, sync, download verification, and encrypted remote rename and delete. The targeted suite passed 15 tests, with litmus and Windows WebClient skipped.
+- The remembered-session tests verified owner-only modes, encrypted contents, rejection of permissive modes, and the TrueNAS remediation text. TrueNAS ACL instructions were checked against the vendor documentation. Physical TrueNAS hardware was unavailable.
+- The initial local Docker attempt reached apt and hit the existing Colima VM's full disk. Release CI verifies the signed tag against the pinned SSH signing key, builds the two GHCR platforms, and smoke-tests the published manifest and CLI.

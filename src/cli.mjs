@@ -326,7 +326,7 @@ async function resumeRememberedAgent() {
   return runningAgent()
 }
 
-async function cmdLogin(flags) {
+async function cmdLogin(flags, { fromEnvironment = false } = {}) {
   assertAgentPlatform()
   const idle = readIdle(flags)
   if (flags.remember !== undefined && flags.remember !== true) throw new Error('Use --remember without a value.')
@@ -345,7 +345,7 @@ async function cmdLogin(flags) {
     return
   }
   if (await sessionStore().read()) throw new Error('Run sf logout before starting a new session.')
-  if (!process.stdin.isTTY) {
+  if (!fromEnvironment && !process.stdin.isTTY) {
     throw new Error(
       'sf login needs an interactive terminal. It prompts for your password ' +
         'instead of reading it from the environment.',
@@ -353,10 +353,19 @@ async function cmdLogin(flags) {
   }
 
   const cfg = backendConfig()
+  if (fromEnvironment && (!process.env.SF_EMAIL || !process.env.SF_PASSWORD)) {
+    throw new Error('Set SF_EMAIL and SF_PASSWORD for first startup, or run sf login --remember interactively.')
+  }
   const email = process.env.SF_EMAIL || (await promptLine('Email: ')).trim()
-  const password = await promptHidden('Password: ')
-  const vaultPassword =
-    (await promptHidden('Vault password (press Enter if it is the same): ')) || password
+  const password = fromEnvironment ? process.env.SF_PASSWORD : await promptHidden('Password: ')
+  const vaultPassword = (fromEnvironment ? process.env.SF_VAULT_PASSWORD :
+    await promptHidden('Vault password (press Enter if it is the same): ')) || password
+  const getTotpCode = fromEnvironment ? () => {
+    if (!process.env.SF_TOTP_CODE) {
+      throw new Error('Set SF_TOTP_CODE to a fresh authenticator code for first startup.')
+    }
+    return process.env.SF_TOTP_CODE
+  } : readTotpCode
 
   const { signIn } = await import('./auth.mjs')
   const { fileAuthPin } = await import('./authPin.mjs')
@@ -364,7 +373,7 @@ async function cmdLogin(flags) {
 
   process.stderr.write('signing in…\n')
   const session = await signIn({
-    ...cfg, email, password, getTotpCode: readTotpCode,
+    ...cfg, email, password, getTotpCode,
     authPin: fileAuthPin(),
     allowLegacyLogin: flags['allow-legacy-login'] === true,
   })
@@ -944,7 +953,12 @@ async function cmdWebDav(flags) {
   const stop = () => controller.abort()
   for (const signal of signals) process.on(signal, stop)
   try {
-    const agent = await runningAgentWithWarning() ?? await resumeRememberedAgent()
+    let agent = await runningAgentWithWarning() ?? await resumeRememberedAgent()
+    if (!agent && process.env.SF_WEBDAV_AUTO_LOGIN === '1') {
+      await cmdLogin({ remember: true, 'allow-legacy-login': flags['allow-legacy-login'] }, { fromEnvironment: true })
+      agent = await runningAgent()
+      if (!agent) throw new Error('The remembered WebDAV agent did not start.')
+    }
     if (agent) {
       if (!agent.webdav || ((!loopback || options.username !== undefined || flags.bind !== undefined) && !agent.webdavBind)) throw new Error('Run sf logout and sf login to start the upgraded agent.')
       const { request } = await import('./agent/client.mjs')

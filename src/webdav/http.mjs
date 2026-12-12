@@ -428,13 +428,25 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, readOn
     res.end()
   }
 
+  function sameOriginReferer(req) {
+    const { host, referer } = req.headers
+    if (referer === undefined) return true
+    if (req.headersDistinct.referer.length !== 1 || !/^http:\/\//i.test(referer)) return false
+    try {
+      const url = new URL(referer)
+      return !url.username && !url.password && url.origin === new URL(`http://${host}`).origin
+    } catch {
+      return false
+    }
+  }
+
   async function handle(req, res, signal) {
     const h = req.headers
     if (loopback ? h.host !== authority || !isLoopbackAddress(req.socket.remoteAddress)
       : !/^(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::\d{1,5})?$/i.test(h.host ?? '')) {
       throw new DavError(421)
     }
-    if (h.origin !== undefined || (h.referer !== undefined && (!loopback || !h.referer.startsWith(`http://${authority}/`))) ||
+    if (h.origin !== undefined || !sameOriginReferer(req) ||
       Object.keys(h).some((name) => name.startsWith('sec-fetch-') || name.startsWith('x-forwarded-') || name === 'forwarded')) {
       throw new DavError(403)
     }

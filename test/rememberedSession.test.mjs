@@ -22,7 +22,7 @@ test('file session is encrypted and private, and rejects wrong passphrases and t
   await assert.rejects(rememberedSessionStore({ home, platform: 'linux' }).read(), /SF_SESSION_PASSPHRASE/)
   await assert.rejects(rememberedSessionStore({ home, passphrase: 'different-fixture-passphrase', platform: 'linux' }).read(), /decrypt/)
   await chmod(file, 0o644)
-  await assert.rejects(store.read(), /0600/)
+  await assert.rejects(store.read(), /POSIX.*UID 568.*0700 and 0600.*sf login --remember.*same HOME/)
   await chmod(file, 0o600)
   encrypted[30] ^= 1
   await writeFile(file, encrypted)
