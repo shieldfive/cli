@@ -346,6 +346,21 @@ can delete destination files, so use `--dry-run` when checking a sync command.
 WebDAV deletion moves vault entries to the Bin. The generic WebDAV backend does
 not report remote hashes, so use `--download` for a content check.
 
+To keep a separately encrypted directory, add a second `rclone config` remote
+named `shieldfive-crypt` with type `crypt` and set `remote` to
+`shieldfive:Encrypted`. Choose a separate password and keep a backup of it.
+Start WebDAV in writable mode before the first copy.
+
+```sh
+rclone copy ./Photos shieldfive-crypt:
+rclone check --download ./Photos shieldfive-crypt:
+```
+
+Open those files through the `crypt` remote to read them back. The underlying
+`shieldfive:Encrypted` directory shows encrypted filenames and containers. The
+`rclone crypt` format is specific to rclone. You can also use the WebDAV remote
+as storage for a separately created vault from another client.
+
 The bridge decrypts data on your computer and binds to `127.0.0.1` by default.
 To reach it from another device, pass a LAN IPv4 or IPv6 address to
 `--bind`. Use `--bind=0.0.0.0` to listen on all IPv4 interfaces. Basic

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -11,7 +11,7 @@ import { fixture } from './helpers/webdav.mjs'
 
 const run = promisify(execFile)
 
-test('rclone webdav vendor=other uploads, syncs, checks and copies back by value', {
+test('rclone WebDAV and crypt remotes round-trip files by value', {
   skip: !process.env.SF_TEST_RCLONE, timeout: 600_000,
 }, async (t) => {
   const f = await fixture()
@@ -46,6 +46,22 @@ test('rclone webdav vendor=other uploads, syncs, checks and copies back by value
     assert.equal(await checksum(join(src, name)), await checksum(join(dst, name)), name)
   }
   assert.ok(!(await readdir(join(dst, 'sub'))).includes('small-4'))
+  // The crypt client owns its key. The WebDAV mount should see only its
+  // encrypted filenames and containers while rclone reads back the originals.
+  const { stdout: cryptPassword } = await run('rclone', ['obscure', randomBytes(32).toString('hex')])
+  await appendFile(config, [
+    '[crypt]', 'type = crypt', 'remote = dav:encrypted-vault',
+    `password = ${cryptPassword.trim()}`, '',
+  ].join('\n'))
+  await rclone('copy', src, 'crypt:')
+  const { stdout: rawListing } = await rclone('lsf', 'dav:encrypted-vault', '--recursive')
+  assert.ok(rawListing.trim())
+  assert.doesNotMatch(rawListing, /résumé|large\.mp4|small-5/)
+  await rclone('moveto', 'crypt:sub/small-5', 'crypt:sub/renamed')
+  await rclone('deletefile', 'crypt:zero')
+  await rm(join(src, 'zero'))
+  await rename(join(src, 'sub/small-5'), join(src, 'sub/renamed'))
+  await rclone('check', '--download', src, 'crypt:')
   if (process.env.SF_TEST_RCLONE_NFS) {
     const mount = join(directory, 'mount')
     await mkdir(mount)
