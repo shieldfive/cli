@@ -94,6 +94,13 @@ jobs:
           fi
           echo "version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Pack and test the npm tarball
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          bash scripts/test-npm-package.sh "$RUNNER_TEMP/shieldfive-cli-$VERSION.tgz"
+
       - name: Skip if this version is already on npm
         id: check
         run: |
@@ -116,7 +123,7 @@ jobs:
           echo "Publishing $VER with provenance to dist-tag: $CHANNEL"
           # OIDC: npm exchanges this job's GitHub identity for a short-lived
           # publish credential. Nothing long-lived exists to leak.
-          npm publish --provenance --access public --tag "$CHANNEL"
+          npm publish "$RUNNER_TEMP/shieldfive-cli-$VER.tgz" --provenance --access public --tag "$CHANNEL"
 
   image:
     # A signed image-vX.Y.Z tag can rebuild the container for an existing npm version.

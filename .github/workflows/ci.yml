@@ -24,3 +24,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Test the npm tarball
+        run: |
+          archive="$(npm pack --pack-destination "$RUNNER_TEMP")"
+          bash scripts/test-npm-package.sh "$RUNNER_TEMP/$archive"
