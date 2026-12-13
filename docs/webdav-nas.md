@@ -89,7 +89,13 @@ sudo chmod 0600 /mnt/tank/shieldfive-session/session
 ```
 
 If root logged in under its own home, sign in again using the WebDAV service
-account and the same `HOME` configured for the service. For a native install, use Node.js 22 or later.
+account and the same `HOME` configured for the service. For a native install, use Node.js 22 or later and install
+the public package so the WebDAV service account can run `sf`:
+
+```sh
+npm install --global @shieldfive/cli@0.7.2
+```
+
 Prepare `/mnt/tank/sf-home` on a POSIX dataset, give UID 568 ownership,
 and open a shell as that user. Start the service with that
 same home. Set `SF_SESSION_PASSPHRASE` privately in the shell and configure
