@@ -101,14 +101,23 @@ sf login --remember
 exit
 ```
 
-For Docker Compose, use the official image. The `webdav` command starts
-`sf serve webdav --bind=0.0.0.0 --port=8765`. Set `PUID` and `PGID` to the
-service's dataset owner and group. The example uses read-only WebDAV.
+For Docker Compose, build the image from the public GitHub release source.
+The hosted GHCR image requires authorized access. Clone the image release tag
+and save the Compose file below as `compose.yaml` in the checkout:
+
+```sh
+git clone --branch image-v0.7.2 --depth 1 https://github.com/shieldfive/cli.git shieldfive-cli
+cd shieldfive-cli
+```
+
+The `webdav` command starts `sf serve webdav --bind=0.0.0.0 --port=8765`.
+Set `PUID` and `PGID` to the service's dataset owner and group. The example uses
+read-only WebDAV.
 
 ```yaml
 services:
   webdav:
-    image: ghcr.io/shieldfive/cli:0.7.2
+    build: .
     init: true
     command: ["webdav", "--read-only"]
     ports:
@@ -128,7 +137,8 @@ services:
     restart: unless-stopped
 ```
 
-For the first startup, set `SF_EMAIL`, `SF_PASSWORD`, a fresh six-digit
+Run `docker compose build` before the first sign-in or startup. For
+non-interactive startup, set `SF_EMAIL`, `SF_PASSWORD`, a fresh six-digit
 `SF_TOTP_CODE` if MFA is enabled, and `SF_VAULT_PASSWORD` if it differs from
 the sign-in password. Use the private `.env` file described above or supply
 the variables through your deployment environment. Run `docker compose up -d`
