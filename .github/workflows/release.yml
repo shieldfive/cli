@@ -94,13 +94,6 @@ jobs:
           fi
           echo "version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Pack and test the npm tarball
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          npm pack --pack-destination "$RUNNER_TEMP"
-          bash scripts/test-npm-package.sh "$RUNNER_TEMP/shieldfive-cli-$VERSION.tgz"
-
       - name: Skip if this version is already on npm
         id: check
         run: |
@@ -110,6 +103,14 @@ jobs:
           else
             echo "already=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Pack and test the npm tarball
+        if: steps.check.outputs.already == 'false'
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          bash scripts/test-npm-package.sh "$RUNNER_TEMP/shieldfive-cli-$VERSION.tgz"
 
       - name: Publish to npm with provenance
         if: steps.check.outputs.already == 'false'
