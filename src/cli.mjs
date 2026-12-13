@@ -30,6 +30,7 @@ function usage() {
       '',
       '  login [--remember] [--idle=<hours>]      sign in once and start an agent (default: locks after 8 h without use)',
       '  status                      show whether an agent is running',
+      '  quota                       show account storage usage and allowance',
       '  doctor                      test API, clock, and storage connectivity',
       '  --verbose / --debug         show storage hostnames for push, sync and doctor',
       '  logout [--everywhere]       revoke the session and stop the agent',
@@ -165,16 +166,14 @@ async function readTotpCode() {
   return promptLine('Two-factor code (6 digits): ')
 }
 
-// Sign in (Supabase -> Bearer, with 2FA step-up if enabled) then fetch + unlock
-// the vault root key. Shared by `push` and `sync`. Network deps are imported
-// lazily so `sf encrypt` runs without @supabase/supabase-js.
-async function authAndUnlock(cfg, { quiet = false } = {}) {
+// Sign in with two-factor step-up when enabled. Load network dependencies
+// lazily so offline commands can run without @supabase/supabase-js.
+async function signInAccount(cfg, { quiet = false } = {}) {
   const { signIn } = await import('./auth.mjs')
   const { fileAuthPin } = await import('./authPin.mjs')
-  const { fetchAndUnlockVault } = await import('./vault.mjs')
 
   if (!quiet) process.stderr.write('signing in…\n')
-  const { accessToken, refreshToken, expiresAt } = await signIn({
+  return signIn({
     apiBaseUrl: cfg.apiBaseUrl,
     supabaseUrl: cfg.supabaseUrl,
     anonKey: cfg.anonKey,
@@ -184,6 +183,11 @@ async function authAndUnlock(cfg, { quiet = false } = {}) {
     authPin: fileAuthPin(),
     allowLegacyLogin: cfg.allowLegacyLogin === true,
   })
+}
+
+async function authAndUnlock(cfg, { quiet = false } = {}) {
+  const { fetchAndUnlockVault } = await import('./vault.mjs')
+  const { accessToken, refreshToken, expiresAt } = await signInAccount(cfg, { quiet })
 
   if (!quiet) process.stderr.write('unlocking vault…\n')
   const rootKey = await fetchAndUnlockVault({
@@ -400,6 +404,22 @@ async function cmdLogin(flags, { fromEnvironment = false } = {}) {
       (remember ? 'The session is remembered for WebDAV restarts. ' : 'The session is held in memory only. ') +
       'Run sf logout to end it.\n',
   )
+}
+
+async function cmdQuota(flags) {
+  const { fetchStorageQuota, formatStorageQuota } = await import('./storageQuota.mjs')
+  const { agent } = await chooseAuth()
+  let quota
+  if (agent) {
+    if (!agent.storageQuota) throw new Error('Run sf logout and sf login to start the upgraded agent.')
+    const { request } = await import('./agent/client.mjs')
+    quota = await request('quota', {}, { timeoutMs: 65_000 })
+  } else {
+    const config = readLiveConfig(flags)
+    const { accessToken } = await signInAccount(config)
+    quota = await fetchStorageQuota({ apiBaseUrl: config.apiBaseUrl, accessToken })
+  }
+  process.stdout.write(formatStorageQuota(quota) + '\n')
 }
 
 async function cmdStatus() {
@@ -1062,6 +1082,8 @@ async function main() {
     await cmdLogin(flags)
   } else if (cmd === 'status') {
     await cmdStatus()
+  } else if (cmd === 'quota') {
+    await cmdQuota(flags)
   } else if (cmd === 'doctor') {
     await cmdDoctor(flags)
   } else if (cmd === 'logout') {
