@@ -13,7 +13,7 @@ test('quota uses the current account total from the billing API', async (t) => {
     }
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
       totalUsedBytes: 1024 ** 3,
-      storageLimitBytes: total * 1024 ** 4,
+      storageLimitBytes: total * 1000 * 1024 ** 3,
       storageMetered: true,
     }))
   })

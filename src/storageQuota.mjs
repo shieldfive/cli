@@ -23,6 +23,9 @@ function formatBytes(bytes) {
 
 export function formatStorageQuota({ totalUsedBytes, storageLimitBytes, storageMetered }) {
   const used = formatBytes(totalUsedBytes)
-  const limit = formatBytes(storageLimitBytes)
+  const planTbBytes = 1000 * 1024 ** 3
+  const limit = storageLimitBytes >= planTbBytes && storageLimitBytes % planTbBytes === 0
+    ? `${storageLimitBytes / planTbBytes} TB`
+    : formatBytes(storageLimitBytes)
   return storageMetered ? `${used} used of ${limit}` : `${used} used (${limit} fair use)`
 }
