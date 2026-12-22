@@ -12,6 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update the optional image dependency `sharp` to 0.35.6, with current image libraries. It needs Node 20.9 or later;
   on Node 20.0 to 20.8 npm skips it, and previews use `ffmpeg` if it is installed.
 
+### Added
+
+- `sf serve webdav --password-file=<path>` reads the WebDAV password from a file, and `--password` without a value asks
+  for it. `--password=<password>` still works, with a warning that other users of the computer can see it.
+
+### Fixed
+
+- Control characters, line breaks and text-direction characters in a file name are printed as `\u{1b}`, so a name
+  cannot change what the terminal shows. Other names print as before, and JSON output carries the same data.
+
 ## 0.7.2 - 2026-12-12
 
 ### Fixed

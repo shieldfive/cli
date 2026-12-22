@@ -46,6 +46,7 @@ import {
 } from './uploadCrypto.mjs'
 import { makeThumbnail, mediaKindOf, thumbnailSupport } from './thumbnail.mjs'
 import { networkRequest, readJson, resolveToken } from './network.mjs'
+import { showName, terminalText } from './terminalText.mjs'
 
 const STATE_VERSION = 1
 const DEFAULT_CONCURRENCY = 3
@@ -468,8 +469,8 @@ export async function runPush({
   thumbnailSupportFn = thumbnailSupport,
   concurrency,
   uploadFn = uploadFile,
-  log = (m) => process.stdout.write(`${m}\n`),
-  status = (m) => process.stderr.write(`${m}\n`),
+  log = (m) => process.stdout.write(`${terminalText(m)}\n`),
+  status = (m) => process.stderr.write(`${terminalText(m)}\n`),
   signal,
   progressEveryMs = 10_000,
   progress = status,
@@ -511,8 +512,8 @@ export async function runPush({
       (scan.skipped.other.length ? `; skipping ${scan.skipped.other.length} special files` : '') +
       (scan.skipped.system.length ? `; skipping ${scan.skipped.system.length} NAS/system folders (like @eaDir, #recycle)` : ''),
   )
-  for (const p of scan.skipped.symlinks) log(`skipped ${p}: symbolic link (not followed)`)
-  for (const p of scan.skipped.other) log(`skipped ${p}: not a regular file`)
+  for (const p of scan.skipped.symlinks) log(`skipped ${showName(p)}: symbolic link (not followed)`)
+  for (const p of scan.skipped.other) log(`skipped ${showName(p)}: not a regular file`)
 
   const state = await loadState(statePath, { account, source })
   const save = (() => {
@@ -636,7 +637,7 @@ export async function runPush({
     try {
       made = await withRetry(
         () => sendFolder({ apiBaseUrl, accessToken, prepared }),
-        { onRetry: (e, _attempt, d) => status(`creating folder ${rel || name}: ${e.message}; retrying in ${Math.round(d / 1000)} s`) },
+        { onRetry: (e, _attempt, d) => status(`creating folder ${showName(rel || name)}: ${e.message}; retrying in ${Math.round(d / 1000)} s`) },
       )
     } catch (err) {
       const what = topMedia ? 'your Media folder' : `the folder "${rel || name}"`
@@ -694,7 +695,7 @@ export async function runPush({
   }
   const topCreated = await ensure('', basename(source), null)
   if (media) status(topCreated ? 'created your Media folder; uploading into it' : 'uploading into Media')
-  else status(`${topCreated ? 'created' : 'resuming into'} vault folder "${vaultName(basename(source))}"`)
+  else status(`${topCreated ? 'created' : 'resuming into'} vault folder "${showName(vaultName(basename(source)))}"`)
 
   // Serialize path creation, keep successful destinations for other workers,
   // and let workers upload while other destinations are created.
@@ -926,7 +927,7 @@ export async function runPush({
     const before = await lstat(f.path).catch(() => null)
     if (!before?.isFile()) {
       summary.failed.push({ rel: f.rel, message: 'file disappeared or is no longer a regular file' })
-      progress(`failed ${f.rel}: file disappeared or is no longer a regular file`)
+      progress(`failed ${showName(f.rel)}: file disappeared or is no longer a regular file`)
       return
     }
     let entry = { ...f, size: before.size, mtimeMs: before.mtimeMs }
@@ -975,7 +976,7 @@ export async function runPush({
               thumbnail,
               directUpload,
               uploadBatch,
-              onRetry: (message) => progress(`${f.rel}: ${message}`),
+              onRetry: (message) => progress(`${showName(f.rel)}: ${message}`),
               onPartUploaded: () => { lastUploadProgress = Date.now() },
               onPlaintextChunk: (c) => {
                 progressed += c.length
@@ -1014,15 +1015,15 @@ export async function runPush({
         {
           onRetry: (e, _attempt, d) => {
             refreshSource = e instanceof UploadSourceChangedError
-            if (refreshSource) status(`${f.rel}: the source changed; retrying with a fresh upload session`)
-            else status(`${f.rel}: ${e.message.slice(0, 200)}; retrying in ${Math.round(d / 1000)} s`)
+            if (refreshSource) status(`${showName(f.rel)}: the source changed; retrying with a fresh upload session`)
+            else status(`${showName(f.rel)}: ${e.message.slice(0, 200)}; retrying in ${Math.round(d / 1000)} s`)
           },
         },
       )
     } catch (err) {
       if (err instanceof EmptyFileUnsupportedError) {
         summary.skippedEmpty.push(f.rel)
-        log(`skipped ${f.rel}: empty file, and this server does not accept empty files`)
+        log(`skipped ${showName(f.rel)}: empty file, and this server does not accept empty files`)
         return
       }
       if (isRunFatal(err)) {
@@ -1030,7 +1031,7 @@ export async function runPush({
         return
       }
       summary.failed.push({ rel: f.rel, message: err.message })
-      progress(`failed ${f.rel}: ${err.message}`)
+      progress(`failed ${showName(f.rel)}: ${err.message}`)
       summary.stoppedBy ??= storageFailures.record(err)
       return
     }
@@ -1050,9 +1051,9 @@ export async function runPush({
       delete state.files[f.rel]
       await save()
       summary.changed.push(f.rel)
-      log(`uploaded ${f.rel}, but it changed while uploading; run again to upload the new version`)
+      log(`uploaded ${showName(f.rel)}, but it changed while uploading; run again to upload the new version`)
     } else {
-      log(`[${completed}/${todo.length}] uploaded ${f.rel} (${fmtBytes(entry.size)})`)
+      log(`[${completed}/${todo.length}] uploaded ${showName(f.rel)} (${fmtBytes(entry.size)})`)
     }
   }
 

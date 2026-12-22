@@ -19,6 +19,7 @@ import { join, resolve } from 'node:path'
 import { webDavOptions, webDavReady } from './webdav/options.mjs'
 import { checkRememberedBackend, rememberedSessionStore } from './rememberedSession.mjs'
 import { storageOutput } from './storageOutput.mjs'
+import { showName, terminalJson, terminalText } from './terminalText.mjs'
 import { assertAgentPlatform } from './agent/paths.mjs'
 import { promptHidden, promptLine } from './prompt.mjs'
 import { deriveVaultIdentity, encryptFileForVault } from './sfCrypto.mjs'
@@ -51,6 +52,8 @@ function usage() {
       '  sync <folder> [--watch]     upload new and changed files',
       '                              [--interval=<seconds>]  poll interval for --watch (default 5)',
       '  serve webdav [--bind=<addr>] [--port=<port>] [--read-only]',
+      '                              [--username=<name>] with SF_WEBDAV_PASSWORD, --password-file=<path>',
+      '                              or --password (asks for it)',
       '  verify <file>...            report whether each file is safely in your vault',
       '  encrypt <folder>            encrypt each file locally, upload nothing',
       '  inspect <folder>            count a migration source recursively; upload nothing',
@@ -95,7 +98,7 @@ async function cmdEncrypt(folder) {
       identity.mlKemPublicKey,
     )
     process.stdout.write(
-      `encrypted ${name}  ->  fileId ${Buffer.from(fileId).toString('hex')}  ` +
+      `encrypted ${showName(name)}  ->  fileId ${Buffer.from(fileId).toString('hex')}  ` +
         `(${encryptedBlob.size} bytes ciphertext)\n`,
     )
   }
@@ -597,11 +600,11 @@ async function pushFolder(folder, flags) {
       try {
         result = await request('upload', { path, progress: true, nativeDirect }, {
           timeoutMs: 0,
-          onProgress: (message) => stderr(`${name}: ${message}\n`),
+          onProgress: (message) => stderr(`${showName(name)}: ${message}\n`),
         })
       } catch (err) {
         if (['session_revoked', 'locked', 'agent_unavailable'].includes(err.code)) throw err
-        stderr(`${err.code === 'empty_file_unsupported' ? 'skipped' : 'failed'} ${name}: ${err.message}\n`)
+        stderr(`${err.code === 'empty_file_unsupported' ? 'skipped' : 'failed'} ${showName(name)}: ${err.message}\n`)
         differs++
         stoppedBy = storageFailures.record(err)
         if (stoppedBy) break
@@ -611,11 +614,11 @@ async function pushFolder(folder, flags) {
       nativeDirect ||= result.nativeDirect === true
       if (result.matchesFileNow) {
         uploaded++
-        stdout(`[${uploaded}/${files.length}] pushed ${name}\n`)
+        stdout(`[${uploaded}/${files.length}] pushed ${showName(name)}\n`)
       } else {
         differs++
         stdout(
-          `pushed ${name}, but it changed while uploading: the vault holds the ` +
+          `pushed ${showName(name)}, but it changed while uploading: the vault holds the ` +
             'version that was read, not the file as it is now\n',
         )
       }
@@ -727,7 +730,7 @@ async function cmdThumbnails(folder, flags) {
     const s = await request(
       'thumbnails',
       { folder: resolve(folder), media: flags.media === true, vaultFolder: typeof flags['vault-folder'] === 'string' ? flags['vault-folder'] : null, dryRun: flags['dry-run'] === true, progress: true },
-      { timeoutMs: 0, onProgress: (message) => process.stderr.write(`${message}\n`) },
+      { timeoutMs: 0, onProgress: (message) => stderr(`${message}\n`) },
     )
     printThumbnailSummary(s, flags)
     return
@@ -809,7 +812,7 @@ async function cmdTidy(folder, flags) {
         account: cfg.email.toLowerCase(),
         media: base.media,
         vaultFolder: base.vaultFolder,
-        status: (m) => process.stderr.write(`${m}\n`),
+        status: (m) => stderr(`${m}\n`),
         ...args,
       })
   }
@@ -880,7 +883,7 @@ async function syncViaAgent(folder, { watch, intervalMs }, agent) {
         throw err
       }
       nativeDirect ||= summary.nativeDirect === true
-      for (const e of summary.errors) stdout(`failed ${e.path}: ${e.message}\n`)
+      for (const e of summary.errors) stdout(`failed ${showName(e.path)}: ${e.message}\n`)
       process.stderr.write(
         `pass: ${summary.uploaded} synced, ${summary.skipped} unchanged` +
           (summary.changed ? `, ${summary.changed} changed while uploading (uploaded again on the next pass)` : '') +
@@ -928,6 +931,26 @@ async function cmdSync(folder, { watch, intervalMs }, flags) {
   })
 }
 
+// A password on the command line is visible to every user of the computer in
+// the process list, and stays in shell history. --password=<value> still works,
+// for scripts that use it, with a warning; the other ways do not show it.
+async function webDavPassword(flags) {
+  if (flags['password-file'] !== undefined) {
+    if (flags.password !== undefined) throw new Error('Use --password-file or --password, not both')
+    if (typeof flags['password-file'] !== 'string' || !flags['password-file']) throw new Error('--password-file needs a path: --password-file=<path>')
+    return (await readFile(flags['password-file'], 'utf8')).replace(/\r?\n$/, '')
+  }
+  if (flags.password === undefined) return process.env.SF_WEBDAV_PASSWORD
+  if (flags.password === true) return promptHidden('WebDAV password: ')
+  // Replaces the arguments ps shows, where the system allows it.
+  process.title = 'sf serve webdav'
+  process.stderr.write(
+    'Warning: --password=<password> can be seen by other users of this computer while sf starts, and stays in your shell ' +
+      'history. Use SF_WEBDAV_PASSWORD, --password-file=<path>, or --password alone to type it.\n',
+  )
+  return flags.password
+}
+
 async function cmdWebDav(flags) {
   const value = flags.port ?? '0'
   if (typeof value !== 'string' || !/^\d+$/.test(value) || Number(value) > 65535) {
@@ -936,13 +959,13 @@ async function cmdWebDav(flags) {
   if (flags['read-only'] !== undefined && flags['read-only'] !== true) {
     throw new Error('Use --read-only without a value')
   }
-  if (Object.keys(flags).some((name) => !['port', 'bind', 'username', 'password', 'read-only', 'allow-legacy-login'].includes(name))) {
+  if (Object.keys(flags).some((name) => !['port', 'bind', 'username', 'password', 'password-file', 'read-only', 'allow-legacy-login'].includes(name))) {
     throw new Error('Unsupported WebDAV flag')
   }
   const { loopback, ...dav } = webDavOptions({
     bind: flags.bind,
     username: flags.username ?? process.env.SF_WEBDAV_USERNAME,
-    password: flags.password ?? process.env.SF_WEBDAV_PASSWORD,
+    password: await webDavPassword(flags),
   })
   const options = { ...dav, port: Number(value), readOnly: flags['read-only'] === true }
   if (!loopback) {
@@ -1014,8 +1037,8 @@ async function cmdVerify(paths) {
 
   for (const r of results) {
     const label = STATE_LABELS[r.state] ?? r.state
-    const note = r.matchedPath ? `  (same bytes as ${r.matchedPath})` : r.reason ? `  (${r.reason})` : ''
-    process.stdout.write(`${label.padEnd(22)} ${r.path}${note}\n`)
+    const note = r.matchedPath ? `  (same bytes as ${showName(r.matchedPath)})` : r.reason ? `  (${r.reason})` : ''
+    process.stdout.write(`${label.padEnd(22)} ${showName(r.path)}${terminalText(note)}\n`)
   }
   // Exit 0 only when every file is confirmed, so a script can gate on it.
   if (!results.every((r) => r.state === 'verified')) process.exitCode = 2
@@ -1073,7 +1096,7 @@ async function main() {
     if (!folder) throw new Error('inspect needs a <folder>')
     const { inspectMigrationSource } = await import('./migrationInventory.mjs')
     const result = await inspectMigrationSource(folder)
-    process.stdout.write(JSON.stringify(result) + '\n')
+    process.stdout.write(terminalJson(result) + '\n')
     if (result.skipped) process.exitCode = 2
   } else if (cmd === 'push') {
     if (!folder) throw new Error('push needs a <folder>')
