@@ -88,6 +88,11 @@ test('image thumbnail: JPEG, longest side 512, under the byte budget', { skip: !
   assert.ok(out.length <= THUMBNAIL_MAX_BYTES * 1.5, `thumbnail ${out.length} bytes`)
 })
 
+test('the installed image decoder is sharp 0.35.5 or later', { skip: !sharp && 'sharp not installed' }, () => {
+  const [major, minor, patch] = sharp.versions.sharp.split('.').map((n) => Number.parseInt(n, 10))
+  assert.ok(major > 0 || minor > 35 || (minor === 35 && patch >= 5), `found sharp ${sharp.versions.sharp}`)
+})
+
 test('small images are not enlarged; undecodable ones give null', { skip: !sharp && 'sharp not installed' }, async () => {
   const path = join(dir, 'small.jpg')
   await sharp({ create: { width: 40, height: 30, channels: 3, background: '#c00' } }).jpeg().toFile(path)
