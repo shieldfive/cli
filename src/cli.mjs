@@ -19,6 +19,7 @@ import { join, resolve } from 'node:path'
 import { webDavOptions, webDavReady } from './webdav/options.mjs'
 import { checkRememberedBackend, rememberedSessionStore } from './rememberedSession.mjs'
 import { storageOutput } from './storageOutput.mjs'
+import { showName, terminalJson, terminalText } from './terminalText.mjs'
 import { assertAgentPlatform } from './agent/paths.mjs'
 import { promptHidden, promptLine } from './prompt.mjs'
 import { deriveVaultIdentity, encryptFileForVault } from './sfCrypto.mjs'
@@ -95,7 +96,7 @@ async function cmdEncrypt(folder) {
       identity.mlKemPublicKey,
     )
     process.stdout.write(
-      `encrypted ${name}  ->  fileId ${Buffer.from(fileId).toString('hex')}  ` +
+      `encrypted ${showName(name)}  ->  fileId ${Buffer.from(fileId).toString('hex')}  ` +
         `(${encryptedBlob.size} bytes ciphertext)\n`,
     )
   }
@@ -597,11 +598,11 @@ async function pushFolder(folder, flags) {
       try {
         result = await request('upload', { path, progress: true, nativeDirect }, {
           timeoutMs: 0,
-          onProgress: (message) => stderr(`${name}: ${message}\n`),
+          onProgress: (message) => stderr(`${showName(name)}: ${message}\n`),
         })
       } catch (err) {
         if (['session_revoked', 'locked', 'agent_unavailable'].includes(err.code)) throw err
-        stderr(`${err.code === 'empty_file_unsupported' ? 'skipped' : 'failed'} ${name}: ${err.message}\n`)
+        stderr(`${err.code === 'empty_file_unsupported' ? 'skipped' : 'failed'} ${showName(name)}: ${err.message}\n`)
         differs++
         stoppedBy = storageFailures.record(err)
         if (stoppedBy) break
@@ -611,11 +612,11 @@ async function pushFolder(folder, flags) {
       nativeDirect ||= result.nativeDirect === true
       if (result.matchesFileNow) {
         uploaded++
-        stdout(`[${uploaded}/${files.length}] pushed ${name}\n`)
+        stdout(`[${uploaded}/${files.length}] pushed ${showName(name)}\n`)
       } else {
         differs++
         stdout(
-          `pushed ${name}, but it changed while uploading: the vault holds the ` +
+          `pushed ${showName(name)}, but it changed while uploading: the vault holds the ` +
             'version that was read, not the file as it is now\n',
         )
       }
@@ -727,7 +728,7 @@ async function cmdThumbnails(folder, flags) {
     const s = await request(
       'thumbnails',
       { folder: resolve(folder), media: flags.media === true, vaultFolder: typeof flags['vault-folder'] === 'string' ? flags['vault-folder'] : null, dryRun: flags['dry-run'] === true, progress: true },
-      { timeoutMs: 0, onProgress: (message) => process.stderr.write(`${message}\n`) },
+      { timeoutMs: 0, onProgress: (message) => stderr(`${message}\n`) },
     )
     printThumbnailSummary(s, flags)
     return
@@ -809,7 +810,7 @@ async function cmdTidy(folder, flags) {
         account: cfg.email.toLowerCase(),
         media: base.media,
         vaultFolder: base.vaultFolder,
-        status: (m) => process.stderr.write(`${m}\n`),
+        status: (m) => stderr(`${m}\n`),
         ...args,
       })
   }
@@ -880,7 +881,7 @@ async function syncViaAgent(folder, { watch, intervalMs }, agent) {
         throw err
       }
       nativeDirect ||= summary.nativeDirect === true
-      for (const e of summary.errors) stdout(`failed ${e.path}: ${e.message}\n`)
+      for (const e of summary.errors) stdout(`failed ${showName(e.path)}: ${e.message}\n`)
       process.stderr.write(
         `pass: ${summary.uploaded} synced, ${summary.skipped} unchanged` +
           (summary.changed ? `, ${summary.changed} changed while uploading (uploaded again on the next pass)` : '') +
@@ -1014,8 +1015,8 @@ async function cmdVerify(paths) {
 
   for (const r of results) {
     const label = STATE_LABELS[r.state] ?? r.state
-    const note = r.matchedPath ? `  (same bytes as ${r.matchedPath})` : r.reason ? `  (${r.reason})` : ''
-    process.stdout.write(`${label.padEnd(22)} ${r.path}${note}\n`)
+    const note = r.matchedPath ? `  (same bytes as ${showName(r.matchedPath)})` : r.reason ? `  (${r.reason})` : ''
+    process.stdout.write(`${label.padEnd(22)} ${showName(r.path)}${terminalText(note)}\n`)
   }
   // Exit 0 only when every file is confirmed, so a script can gate on it.
   if (!results.every((r) => r.state === 'verified')) process.exitCode = 2
@@ -1073,7 +1074,7 @@ async function main() {
     if (!folder) throw new Error('inspect needs a <folder>')
     const { inspectMigrationSource } = await import('./migrationInventory.mjs')
     const result = await inspectMigrationSource(folder)
-    process.stdout.write(JSON.stringify(result) + '\n')
+    process.stdout.write(terminalJson(result) + '\n')
     if (result.skipped) process.exitCode = 2
   } else if (cmd === 'push') {
     if (!folder) throw new Error('push needs a <folder>')

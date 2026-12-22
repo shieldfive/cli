@@ -21,6 +21,7 @@ import { lstat, open, readFile, readdir, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { resolveToken } from './network.mjs'
 import { storageFailureLimit } from './upload.mjs'
+import { showName, terminalText } from './terminalText.mjs'
 
 export const MANIFEST_NAME = '.shieldfive-sync.json'
 const MANIFEST_VERSION = 1
@@ -144,7 +145,7 @@ export async function syncOnce({
         path: entry.path,
         size: entry.size,
         directUpload,
-        onRetry: (message) => log(`${entry.name}: ${message}`),
+        onRetry: (message) => log(`${showName(entry.name)}: ${message}`),
       })
       manifest.files[entry.name] = {
         signature: signatureOf(entry),
@@ -156,11 +157,11 @@ export async function syncOnce({
       await saveManifest(manifestPath, manifest)
       storageFailures.record()
       uploaded += 1
-      log(`synced ${entry.name}`)
+      log(`synced ${showName(entry.name)}`)
     } catch (err) {
       failed += 1
       errors.push({ name: entry.name, message: err.message })
-      log(`failed ${entry.name}: ${err.message}`)
+      log(`failed ${showName(entry.name)}: ${err.message}`)
       stoppedBy = storageFailures.record(err)
       if (stoppedBy) break
     }
@@ -234,8 +235,8 @@ export async function runSync({
   intervalMs = 5000,
   authAndUnlock,
   uploadFn,
-  log = (m) => process.stdout.write(`${m}\n`),
-  status = (m) => process.stderr.write(`${m}\n`),
+  log = (m) => process.stdout.write(`${terminalText(m)}\n`),
+  status = (m) => process.stderr.write(`${terminalText(m)}\n`),
   now = () => Date.now(),
 }) {
   const session = await authAndUnlock(cfg)

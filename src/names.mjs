@@ -2,6 +2,7 @@ import { once } from 'node:events'
 import { decryptName, encryptNameV7, parseNameEnvelope } from '@shieldfive/crypto/vault'
 import { _internals } from './migrate.mjs'
 import { base64ToBytes, bytesToBase64, decryptMetadataV4 } from './uploadCrypto.mjs'
+import { terminalJson } from './terminalText.mjs'
 
 const { apiJson, folderKeyFor, withRetry } = _internals
 const ENDPOINT = '/api/vault/name-v7'
@@ -69,7 +70,7 @@ export async function runNames({ apiBaseUrl, accessToken, rootKey, folderId, mig
         summary.listed++
         if (v7 !== null) summary.v7++
         if (name === null) summary.unreadable++
-        if (output && !output.write(JSON.stringify({ kind, id: row.id, parent, name }) + '\n')) {
+        if (output && !output.write(terminalJson({ kind, id: row.id, parent, name }) + '\n')) {
           await once(output, 'drain')
         }
         const legacy = migrate && row.name_v7 === null ? parseNameEnvelope(row.name) : null

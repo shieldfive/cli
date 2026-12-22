@@ -28,6 +28,7 @@ export { decryptStoredName } from './names.mjs'
 import { _internals, defaultStatePath } from './migrate.mjs'
 import { makeThumbnail, mediaKindOf, thumbnailFields, thumbnailSupport } from './thumbnail.mjs'
 import { base64ToBytes, bytesToBase64, unwrapKeyB64 } from './uploadCrypto.mjs'
+import { showName, terminalText } from './terminalText.mjs'
 
 const { apiJson, flattenTree, folderKeyFor, withRetry } = _internals
 const LIST_PAGE = 100
@@ -234,8 +235,8 @@ export async function runBackfill({
   concurrency = 4,
   makeThumbnailFn = makeThumbnail,
   thumbnailSupportFn = thumbnailSupport,
-  log = (m) => process.stdout.write(`${m}\n`),
-  status = (m) => process.stderr.write(`${m}\n`),
+  log = (m) => process.stdout.write(`${terminalText(m)}\n`),
+  status = (m) => process.stderr.write(`${terminalText(m)}\n`),
   signal,
 }) {
   const plan = await planBackfill({ source, apiBaseUrl, accessToken, rootKey, account, media, vaultFolder, status })
@@ -268,7 +269,7 @@ export async function runBackfill({
       else if (o === 'exists') summary.exists += 1
       else {
         summary.failed += 1
-        log(`failed ${name}: ${o}`)
+        log(`failed ${showName(name)}: ${o}`)
         continue
       }
       done.add(fileId)
