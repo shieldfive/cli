@@ -43,6 +43,7 @@ test('the tag is verified before anything is installed', () => {
   assert.match(job('build'), /needs: verify/)
   assert.match(job('build'), /ref: \$\{\{ needs\.verify\.outputs\.commit \}\}/)
   assert.match(job('build'), /npm ci --ignore-scripts/)
+  assert.doesNotMatch(workflow, /cache: npm/)
   assert.match(job('publish'), /needs: \[verify, build\]/)
 })
 
