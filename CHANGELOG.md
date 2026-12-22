@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.7.3 - 2026-12-23
+
 ### Changed
 
 - Update the optional image dependency `sharp` to 0.35.6, with current image libraries. It needs Node 20.9 or later;
