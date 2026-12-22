@@ -52,6 +52,8 @@ function usage() {
       '  sync <folder> [--watch]     upload new and changed files',
       '                              [--interval=<seconds>]  poll interval for --watch (default 5)',
       '  serve webdav [--bind=<addr>] [--port=<port>] [--read-only]',
+      '                              [--username=<name>] with SF_WEBDAV_PASSWORD, --password-file=<path>',
+      '                              or --password (asks for it)',
       '  verify <file>...            report whether each file is safely in your vault',
       '  encrypt <folder>            encrypt each file locally, upload nothing',
       '  inspect <folder>            count a migration source recursively; upload nothing',
@@ -929,6 +931,26 @@ async function cmdSync(folder, { watch, intervalMs }, flags) {
   })
 }
 
+// A password on the command line is visible to every user of the computer in
+// the process list, and stays in shell history. --password=<value> still works,
+// for scripts that use it, with a warning; the other ways do not show it.
+async function webDavPassword(flags) {
+  if (flags['password-file'] !== undefined) {
+    if (flags.password !== undefined) throw new Error('Use --password-file or --password, not both')
+    if (typeof flags['password-file'] !== 'string' || !flags['password-file']) throw new Error('--password-file needs a path: --password-file=<path>')
+    return (await readFile(flags['password-file'], 'utf8')).replace(/\r?\n$/, '')
+  }
+  if (flags.password === undefined) return process.env.SF_WEBDAV_PASSWORD
+  if (flags.password === true) return promptHidden('WebDAV password: ')
+  // Replaces the arguments ps shows, where the system allows it.
+  process.title = 'sf serve webdav'
+  process.stderr.write(
+    'Warning: --password=<password> can be seen by other users of this computer while sf starts, and stays in your shell ' +
+      'history. Use SF_WEBDAV_PASSWORD, --password-file=<path>, or --password alone to type it.\n',
+  )
+  return flags.password
+}
+
 async function cmdWebDav(flags) {
   const value = flags.port ?? '0'
   if (typeof value !== 'string' || !/^\d+$/.test(value) || Number(value) > 65535) {
@@ -937,13 +959,13 @@ async function cmdWebDav(flags) {
   if (flags['read-only'] !== undefined && flags['read-only'] !== true) {
     throw new Error('Use --read-only without a value')
   }
-  if (Object.keys(flags).some((name) => !['port', 'bind', 'username', 'password', 'read-only', 'allow-legacy-login'].includes(name))) {
+  if (Object.keys(flags).some((name) => !['port', 'bind', 'username', 'password', 'password-file', 'read-only', 'allow-legacy-login'].includes(name))) {
     throw new Error('Unsupported WebDAV flag')
   }
   const { loopback, ...dav } = webDavOptions({
     bind: flags.bind,
     username: flags.username ?? process.env.SF_WEBDAV_USERNAME,
-    password: flags.password ?? process.env.SF_WEBDAV_PASSWORD,
+    password: await webDavPassword(flags),
   })
   const options = { ...dav, port: Number(value), readOnly: flags['read-only'] === true }
   if (!loopback) {

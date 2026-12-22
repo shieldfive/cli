@@ -365,9 +365,10 @@ The bridge decrypts data on your computer and binds to `127.0.0.1` by default.
 To reach it from another device, pass a LAN IPv4 or IPv6 address to
 `--bind`. Use `--bind=0.0.0.0` to listen on all IPv4 interfaces. Basic
 authentication is required. Set both `SF_WEBDAV_USERNAME` and
-`SF_WEBDAV_PASSWORD`, or supply `--username=<name>` and `--password=<password>`.
-Prefer environment variables to flags because command-line arguments can
-appear in shell history and process listings. With no credentials supplied,
+`SF_WEBDAV_PASSWORD`, or supply `--username=<name>` with `--password-file=<path>`
+(the file holds only the password) or `--password` alone, which asks for it.
+`--password=<password>` still works and prints a warning: other users of the
+computer can see it in the process list, and it stays in shell history. With no credentials supplied,
 a non-loopback listener generates a fresh pair and prints it once at
 startup. Anyone with access to that output can use the credentials until
 the listener stops.
