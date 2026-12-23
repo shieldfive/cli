@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.7.4 - 2026-12-23
+
 ### Security
 
 - A folder key made for another folder is refused: `sf push`, `sf tidy`, `sf doctor` and `sf serve webdav` add, rename
