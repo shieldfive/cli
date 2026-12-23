@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.7.5 - 2026-12-23
+
+### Security
+
+- `sf sync` no longer writes through a link planted in the synced folder under the name of its temporary file, which
+  could overwrite another file of yours. This applied to syncing without the agent.
+- A video or picture whose name looks like a web address is always read as a file, never opened as an address by `ffmpeg`.
+
+### Fixed
+
+- `sf push` uploads a file that changed even when its size stayed the same. It could take an older version in the vault
+  for the new one, for example when a database file changed during its upload, and report it as already there. Files
+  matched only by name and size are now named as such, because their contents are not compared.
+- `sf tidy --delete` leaves its folder in the Bin when a file was added to it while the command ran.
+
 ## 0.7.4 - 2026-12-23
 
 ### Security

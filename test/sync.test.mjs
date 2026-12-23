@@ -4,7 +4,7 @@
 // per-file persistence, and failure isolation) with an injected upload function.
 
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -338,6 +338,23 @@ test('runSync (single pass) exits with an error when a file failed', async () =>
       }),
       /1 file\(s\) failed/,
     )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('saveManifest never writes through a link planted in the synced folder', async () => {
+  const dir = await tmp()
+  try {
+    const path = join(dir, MANIFEST_NAME)
+    const outside = join(dir, 'outside.txt')
+    await writeFile(outside, 'keep me')
+    await symlink(outside, `${path}.tmp`)
+    await symlink(outside, path)
+    await saveManifest(path, { files: {} })
+    assert.equal(await readFile(outside, 'utf8'), 'keep me')
+    assert.deepEqual((await loadManifest(path)).files, {})
+    assert.deepEqual((await readdir(dir)).sort(), [MANIFEST_NAME, `${MANIFEST_NAME}.tmp`, 'outside.txt'].sort())
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

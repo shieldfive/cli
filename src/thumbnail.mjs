@@ -21,7 +21,7 @@
 
 import { spawn } from 'node:child_process'
 import { webcrypto } from 'node:crypto'
-import { extname } from 'node:path'
+import { extname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { aesGcmEncrypt, bytesToBase64 } from './uploadCrypto.mjs'
@@ -172,6 +172,9 @@ async function jpegFromSharp(sharp, input) {
   )
 }
 
+// ffmpeg reads a bare name such as "http:host:80?.mp4" as a URL. Say it is a file.
+const asFile = (path) => `file:${resolve(path)}`
+
 async function imageThumbnail(path, size) {
   if (size > MAX_IMAGE_SOURCE_BYTES) return null
   const sharp = await loadSharp()
@@ -185,7 +188,7 @@ async function imageThumbnail(path, size) {
   }
   if (!(await hasFfmpeg())) return null
   return stepQuality((q) =>
-    runFfmpeg(['-v', 'error', '-i', path, '-frames:v', '1', '-vf', SCALE, '-q:v', qscale(q), '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']),
+    runFfmpeg(['-v', 'error', '-i', asFile(path), '-frames:v', '1', '-vf', SCALE, '-q:v', qscale(q), '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']),
   )
 }
 
@@ -196,7 +199,7 @@ async function videoThumbnail(path) {
   const sharp = await loadSharp()
   for (const seek of ['1', '0']) {
     if (sharp) {
-      const png = await runFfmpeg(['-v', 'error', '-ss', seek, '-i', path, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1'])
+      const png = await runFfmpeg(['-v', 'error', '-ss', seek, '-i', asFile(path), '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1'])
       if (png) {
         try {
           const out = await jpegFromSharp(sharp, Buffer.from(png))
@@ -207,7 +210,7 @@ async function videoThumbnail(path) {
       }
     }
     const out = await stepQuality((q) =>
-      runFfmpeg(['-v', 'error', '-ss', seek, '-i', path, '-frames:v', '1', '-vf', SCALE, '-q:v', qscale(q), '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']),
+      runFfmpeg(['-v', 'error', '-ss', seek, '-i', asFile(path), '-frames:v', '1', '-vf', SCALE, '-q:v', qscale(q), '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']),
     )
     if (out) return out
   }

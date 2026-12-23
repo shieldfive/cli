@@ -211,3 +211,20 @@ test('an older server without the index endpoints still works (decrypts names, p
   assert.equal(s.movedToBin, 3)
   assert.equal(srv.folders.get(t.ea2).parent_id, t.media)
 })
+
+test('--delete keeps its folder in the Bin when a file was added straight into it meanwhile', async () => {
+  await nasVault()
+  const inner = globalThis.fetch
+  let container
+  globalThis.fetch = async (url, init) => {
+    const { pathname } = new URL(url)
+    if (pathname === '/api/folders/create') container = JSON.parse(init.body).id
+    // The last look at the tree before deleting: a file lands right then.
+    if (pathname === '/api/folders/tree' && container) srv.files.set(container, 1)
+    return inner(url, init)
+  }
+  const s = await runTidy(opts({ apply: true, purge: true, confirm: async () => true }))
+  assert.equal(srv.files.get(container), 1)
+  assert.equal(s.skippedNotEmpty, 0)
+  assert.ok(srv.folders.has(container))
+})

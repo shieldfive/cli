@@ -756,6 +756,16 @@ export async function runPush({
   if (signal?.aborted) return interrupted()
   const todo = []
   const validated = new Set()
+  // Name and size cannot tell two versions of a file apart. A file this machine
+  // has a record of, but which changed since, is always uploaded. And one vault
+  // file stands for one local file: "a.txt" and "A.TXT" share a name hash.
+  const editedSince = (f) => Object.hasOwn(state.files, f.rel) && state.files[f.rel].signature !== signatureOf(f)
+  const taken = new Set(scan.files.filter((f) => Object.hasOwn(state.files, f.rel)).map((f) => state.files[f.rel].fileId))
+  // Nor is a vault file whose recorded version differs from this one a match.
+  const recorded = new Map(Object.values(state.files).map((r) => [r.fileId, r.signature]))
+  const sameFile = (hit, f) => hit && !taken.has(hit) && !editedSince(f) &&
+    (!recorded.has(hit) || recorded.get(hit) === signatureOf(f))
+  let byNameOnly = 0
   for (const f of scan.files) {
     const done = Object.hasOwn(state.files, f.rel) ? state.files[f.rel] : null
     const target = folderIds.get(f.dir)
@@ -771,7 +781,9 @@ export async function runPush({
     }
     if (target && inventory?.rows) {
       const hit = inventory.names.get(`${target.id}:${nameHash}:${f.size}`)
-      if (hit && hit !== done?.fileId) {
+      if (sameFile(hit, f)) {
+        taken.add(hit)
+        byNameOnly += 1
         state.files[f.rel] = { signature: signatureOf(f), fileId: hit }
         validated.add(f.rel)
         summary.alreadyThere += 1
@@ -860,7 +872,8 @@ export async function runPush({
       }
       for (const f of files) {
         const hit = vault.get(`${hashMetadataV4(vaultName(f.name).toLowerCase(), rootKeyB64)}\u0000${f.size}`)
-        if (hit) {
+        if (sameFile(hit, f)) {
+          taken.add(hit)
           state.files[f.rel] = { signature: signatureOf(f), fileId: hit }
           found.add(f)
         }
@@ -870,9 +883,10 @@ export async function runPush({
       for (let i = todo.length - 1; i >= 0; i -= 1) if (found.has(todo[i])) todo.splice(i, 1)
       summary.alreadyThere += found.size
       await save()
-      status(`${found.size} files are already in the vault with the same name and size; skipping them`)
+      byNameOnly += found.size
     }
   }
+  if (byNameOnly) status(`${byNameOnly} files are already in the vault with the same name and size; skipping them (their contents were not compared)`)
   if (summary.alreadyThere) status(`${summary.alreadyThere} files already uploaded by an earlier run; skipping them`)
   let previewNoteShown = false
   const notePreviewSkipped = () => {
@@ -1065,10 +1079,9 @@ export async function runPush({
     summary.bytesUploaded += entry.size
     const after = await lstat(f.path).catch(() => null)
     if (!after || signatureOf(after) !== signatureOf(entry)) {
-      // What was read is in the vault; the file on disk is different now. Do
-      // not record it as done, so the next run uploads the new version.
-      delete state.files[f.rel]
-      await save()
+      // What was read is in the vault; the file on disk is different now. The
+      // record keeps the signature of what was read, so the next run sees the
+      // change and uploads the new version, even at the same size.
       summary.changed.push(f.rel)
       log(`uploaded ${showName(f.rel)}, but it changed while uploading; run again to upload the new version`)
     } else {
