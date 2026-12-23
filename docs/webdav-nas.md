@@ -108,11 +108,11 @@ exit
 ```
 
 For Docker Compose, build the image from the public GitHub release source.
-The hosted GHCR image requires authorized access. Clone the image release tag
+The hosted GHCR image requires authorized access. Clone the release tag
 and save the Compose file below as `compose.yaml` in the checkout:
 
 ```sh
-git clone --branch image-v0.7.5 --depth 1 https://github.com/shieldfive/cli.git shieldfive-cli
+git clone --branch v0.7.5 --depth 1 https://github.com/shieldfive/cli.git shieldfive-cli
 cd shieldfive-cli
 ```
 
