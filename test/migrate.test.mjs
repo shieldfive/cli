@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, beforeEach, test } from 'node:test'
 import { fetch as undiciFetch } from 'undici'
 
@@ -279,18 +279,26 @@ test('a vault folder deleted between runs is made again and its files re-uploade
   assert.deepEqual(again.map((u) => u.name), ['Caf\u00e9.jpg'])
 })
 
-test('a file that changes while it uploads is reported and not recorded as done', async () => {
-  const src = join(dir, 'src')
-  await mkdir(src)
-  await writeFile(join(src, 'f.txt'), 'one')
-  const statePath = join(dir, 's.json')
-  const uploader = async (args) => {
-    await writeFile(args.path, 'changed, longer')
-    return fakeUploader([])(args)
+test('a file that changes while it uploads is reported, and the next run uploads it, also at the same size', async () => {
+  for (const next of ['changed, longer', 'two']) {
+    const src = await mkdtemp(join(dir, 'src-'))
+    await writeFile(join(src, 'f.txt'), 'one')
+    const statePath = join(src, '..', `${basename(src)}.json`)
+    const run = (uploadFn) => runPush({ source: src, apiBaseUrl: 'https://x.test', accessToken: 't', rootKey, account: 'a@x', statePath, uploadFn, ...quiet })
+    const s = await run(async (args) => {
+      const out = await fakeUploader([])(args)
+      await new Promise((done) => setTimeout(done, 20)) // a new mtime
+      await writeFile(args.path, next)
+      return out
+    })
+    assert.deepEqual(s.changed, ['f.txt'])
+    const again = []
+    await run(fakeUploader(again))
+    assert.deepEqual(again.map((u) => u.name), ['f.txt'], next)
+    const third = []
+    await run(fakeUploader(third))
+    assert.deepEqual(third, [])
   }
-  const s = await runPush({ source: src, apiBaseUrl: 'https://x.test', accessToken: 't', rootKey, account: 'a@x', statePath, uploadFn: uploader, ...quiet })
-  assert.deepEqual(s.changed, ['f.txt'])
-  assert.equal(JSON.parse(await readFile(statePath, 'utf8')).files['f.txt'], undefined)
 })
 
 test('a folder create whose answer was lost is retried with the same id', async () => {

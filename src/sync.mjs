@@ -17,8 +17,9 @@
 // app. Replacing the previous fileId needs the Bin's folder key to re-wrap it,
 // which this client does not hold yet.
 
-import { lstat, open, readFile, readdir, rename } from 'node:fs/promises'
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { lstat, open, readFile, readdir, rename, rm } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { resolveToken } from './network.mjs'
 import { storageFailureLimit } from './upload.mjs'
 import { showName, terminalText } from './terminalText.mjs'
@@ -66,24 +67,28 @@ export async function loadManifest(manifestPath) {
 // Atomic-ish write: write a temp sibling then rename over the target, so a crash
 // during the write can't leave a half-written manifest. Mode 0600: the manifest
 // lists every synced file name with its vault file id, which is nobody else's
-// business on a shared machine. chmod as well as the open mode, because a temp
-// file left by a crashed run keeps whatever mode it had.
+// business on a shared machine. The temp name is random and must not exist yet:
+// a link planted in the folder under a known name would be written through.
 export async function saveManifest(manifestPath, manifest) {
   const body = JSON.stringify(
     { version: MANIFEST_VERSION, files: manifest.files },
     null,
     2,
   )
-  const tmp = `${manifestPath}.tmp`
-  const handle = await open(tmp, 'w', 0o600)
+  const tmp = `${manifestPath}.${randomUUID()}.tmp`
+  const handle = await open(tmp, 'wx', 0o600)
   try {
-    await handle.chmod(0o600)
-    await handle.writeFile(body)
-    await handle.sync()
-  } finally {
-    await handle.close()
+    try {
+      await handle.writeFile(body)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await rename(tmp, manifestPath)
+  } catch (err) {
+    await rm(tmp, { force: true })
+    throw err
   }
-  await rename(tmp, manifestPath)
 }
 
 // Pure: split scanned entries into what must upload vs what's unchanged, by
@@ -239,6 +244,8 @@ export async function runSync({
   status = (m) => process.stderr.write(`${terminalText(m)}\n`),
   now = () => Date.now(),
 }) {
+  // Absolute, so a file name can never read as an option or a URL to a tool.
+  folder = resolve(folder)
   const session = await authAndUnlock(cfg)
   const { rootKey } = session
   const accessToken = createSessionTokens({

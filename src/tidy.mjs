@@ -287,7 +287,9 @@ export async function runTidy({
         summary.purged += 1
         if (summary.purged % 20 === 0) status(`deleted ${summary.purged} of ${ok.length} from the Bin`)
       }
-      if (container && summary.skippedNotEmpty === 0) await del(container.id)
+      // Deleting the container deletes everything in it, so it goes only when
+      // nothing anywhere under it holds a file, also what was added meanwhile.
+      if (container && !under(container.id).some((id) => holding.has(id))) await del(container.id)
     }
   }
   return summary

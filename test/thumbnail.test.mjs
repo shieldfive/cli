@@ -6,6 +6,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
 import { webcrypto } from 'node:crypto'
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -112,6 +113,23 @@ test('video poster via ffmpeg', { skip: !hasFfmpeg && 'ffmpeg not on PATH' }, as
   if (sharp) {
     const meta = await jpegSize(out)
     assert.deepEqual([meta.width, meta.height], [512, 288])
+  }
+})
+
+test('a file name that looks like a URL stays a file', { skip: !hasFfmpeg && 'ffmpeg not on PATH' }, async () => {
+  let hits = 0
+  const server = createServer((_req, res) => { hits += 1; res.end() })
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  const name = `http:127.0.0.1:${server.address().port}?.mp4`
+  await writeFile(join(dir, name), 'not a video')
+  const before = process.cwd()
+  try {
+    process.chdir(dir)
+    assert.equal(await makeThumbnail({ path: name, name, size: 11 }), null)
+    assert.equal(hits, 0)
+  } finally {
+    process.chdir(before)
+    server.close()
   }
 })
 

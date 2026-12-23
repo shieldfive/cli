@@ -93,7 +93,7 @@ account and the same `HOME` configured for the service. For a native install, us
 the public package so the WebDAV service account can run `sf`:
 
 ```sh
-npm install --global @shieldfive/cli@0.7.4
+npm install --global @shieldfive/cli@0.7.5
 ```
 
 Prepare `/mnt/tank/sf-home` on a POSIX dataset, give UID 568 ownership,
@@ -112,7 +112,7 @@ The hosted GHCR image requires authorized access. Clone the image release tag
 and save the Compose file below as `compose.yaml` in the checkout:
 
 ```sh
-git clone --branch image-v0.7.4 --depth 1 https://github.com/shieldfive/cli.git shieldfive-cli
+git clone --branch image-v0.7.5 --depth 1 https://github.com/shieldfive/cli.git shieldfive-cli
 cd shieldfive-cli
 ```
 
