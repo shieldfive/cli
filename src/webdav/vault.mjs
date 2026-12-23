@@ -6,7 +6,7 @@ import { _internals } from '../migrate.mjs'
 import { resolveToken } from '../network.mjs'
 import { decryptStoredName } from '../names.mjs'
 import { createUploadBatch, newRowBoundId, uploadStream } from '../upload.mjs'
-import { base64ToBytes, bytesToBase64, generateRandomKeyB64, hashMetadataV4, unwrapKeyB64, wrapKeyB64 } from '../uploadCrypto.mjs'
+import { FOLDER_KEY_MISMATCH, base64ToBytes, bytesToBase64, folderKeyMisplaced, generateRandomKeyB64, hashMetadataV4, sealFolderKey, unwrapKeyB64, wrapKeyB64 } from '../uploadCrypto.mjs'
 import { DavError, openBody, rechunk } from './content.mjs'
 
 const { apiJson, flattenTree } = _internals
@@ -109,7 +109,7 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
         mtime: folder ? Date.parse(row.updated_at) : fileMtime(row.id, row.created_at),
         size: folder ? 0 : row.size_declared == null ? null : Number(row.size_declared),
       }
-      if (folder) entry.key = unwrap(row, 'fk', parentKey)
+      if (folder) Object.assign(entry, openFolder(row, parent))
       result.set(name, entry)
     }
 
@@ -178,12 +178,28 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
     return unwrapKeyB64({ wrappingKeyB64: parentKey, wrappedKeyB64: row[`${prefix}_wrapped`], ivB64: row[`${prefix}_iv`] })
   }
 
+  // A key sealed for another folder still opens what is in the folder, but
+  // nothing is written under it or below it.
+  function openFolder(row, parent) {
+    const parentKeyB64 = keyOf(parent)
+    const key = unwrap(row, 'fk', parentKeyB64)
+    const refused = parent.refused || folderKeyMisplaced({ parentKeyB64, folderId: row.id, folderKeyB64: key, ivB64: row.fk_iv })
+    return { key, refused }
+  }
+
+  function requireOwnKey(...folders) {
+    if (folders.some((folder) => folder.refused)) throw new DavError(403, FOLDER_KEY_MISMATCH)
+  }
+
   async function sealedFields({ id, name, parent, key, prefix }) {
+    requireOwnKey(parent)
     const parentKey = keyOf(parent)
     const parentBytes = base64ToBytes(parentKey)
     try {
       const envelope = await encryptNameV6({ rowId: id, name, folderKey: parentBytes })
-      const wrapped = wrapKeyB64({ wrappingKeyB64: parentKey, keyToWrapB64: key })
+      const wrapped = prefix === 'fk'
+        ? sealFolderKey({ parentKeyB64: parentKey, folderId: id, folderKeyB64: key })
+        : wrapKeyB64({ wrappingKeyB64: parentKey, keyToWrapB64: key })
       return {
         name_encrypted: JSON.stringify(envelope),
         nameHash: hashMetadataV4(name.toLowerCase(), bytesToBase64(rootKey)),
@@ -207,7 +223,7 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
       evict(parent.id)
       throw new DavError(409)
     }
-    const entry = { id: row.id, folder: true, name, parent, key: row.id === id ? key : unwrap(row, 'fk', keyOf(parent)), row, mtime: Date.parse(row.updated_at), size: 0 }
+    const entry = { id: row.id, folder: true, name, parent, ...(row.id === id ? { key } : openFolder(row, parent)), row, mtime: Date.parse(row.updated_at), size: 0 }
     // A freshly created directory is empty. This also keeps recursive COPY
     // from reloading the folder tree and file index after every MKCOL.
     if (!isBin) {
@@ -220,6 +236,7 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
   async function move(entry, parent, name, { trash = false } = {}) {
     const prefix = entry.folder ? 'fk' : 'csk'
     const id = entry.id
+    if (entry.folder) requireOwnKey(entry)
     authorized.delete(id)
     const key = entry.folder ? entry.key : unwrap(entry.row, prefix, keyOf(entry.parent))
     const fields = await sealedFields({ id, name, parent, key, prefix })
@@ -242,6 +259,7 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
 
   async function swap(old, staged, parent, name, backupName) {
     if (old.folder !== staged.folder) throw new DavError(409)
+    if (old.folder) requireOwnKey(old, staged)
     const prefix = old.folder ? 'fk' : 'csk'
     const fieldsFor = async (entry, nextName) => {
       const key = entry.folder ? entry.key : unwrap(entry.row, prefix, keyOf(entry.parent))
@@ -282,9 +300,10 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
   let bin
   async function findBin() {
     const row = [...(await getTree()).values()].find((node) => node.is_bin && !node.parent_id)
-    return row ? { id: row.id, folder: true, key: unwrap(row, 'fk', keyOf(root)) } : mkdir(root, 'Bin', true)
+    return row ? { id: row.id, folder: true, ...openFolder(row, root) } : mkdir(root, 'Bin', true)
   }
   async function trash(entry) {
+    if (entry.folder) requireOwnKey(entry)
     const current = bin ??= findBin()
     try {
       await move(entry, await current, entry.name, { trash: true })
@@ -298,6 +317,7 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
     const uploadSignal = AbortSignal.any([signal, requestSignal])
     const check = () => uploadSignal.throwIfAborted()
     check()
+    requireOwnKey(parent)
     const parentKey = parent.id ? base64ToBytes(keyOf(parent)) : null
     const uploadKey = Buffer.from(rootKey)
     try {

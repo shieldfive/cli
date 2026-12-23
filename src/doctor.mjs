@@ -8,7 +8,7 @@ import { connect } from 'node:tls'
 import { _internals } from './migrate.mjs'
 import { networkCode, networkRequest } from './network.mjs'
 import { deleteUpload, newRowBoundId, uploadFile } from './upload.mjs'
-import { base64ToBytes, bytesToBase64, unwrapKeyB64 } from './uploadCrypto.mjs'
+import { FOLDER_KEY_MISMATCH, base64ToBytes, bytesToBase64, folderKeyMisplaced, unwrapKeyB64 } from './uploadCrypto.mjs'
 
 const PROBE_TIMEOUT_MS = 10_000
 const MAX_CLOCK_SKEW_MS = 120_000
@@ -125,9 +125,13 @@ async function probeUpload({ apiBaseUrl, session, mode, label, verbose, dnsCheck
     const { apiJson, withRetry } = _internals
     const listing = await withRetry(() => apiJson(apiBaseUrl, accessToken, '/api/folders/tree'), { attempts: 2 })
     const bin = listing.tree?.find((folder) => folder.is_bin && !folder.parent_id)
-    const folderKey = bin ? base64ToBytes(unwrapKeyB64({
+    const binKeyB64 = bin && unwrapKeyB64({
       wrappingKeyB64: bytesToBase64(rootKey), wrappedKeyB64: bin.fk_wrapped, ivB64: bin.fk_iv,
-    })) : null
+    })
+    if (bin && folderKeyMisplaced({ parentKeyB64: bytesToBase64(rootKey), folderId: bin.id, folderKeyB64: binKeyB64, ivB64: bin.fk_iv })) {
+      throw Object.assign(new Error(FOLDER_KEY_MISMATCH), { networkCode: 'FOLDER_KEY_MISMATCH' })
+    }
+    const folderKey = bin ? base64ToBytes(binKeyB64) : null
     step = 'Prepare test file'
     directory = await mkdtemp(join(tmpdir(), 'sf-doctor-'))
     const path = join(directory, 'probe')

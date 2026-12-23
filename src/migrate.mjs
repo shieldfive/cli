@@ -37,12 +37,14 @@ import {
   createUploadBatch,
 } from './upload.mjs'
 import {
+  FOLDER_KEY_MISMATCH,
   base64ToBytes,
   bytesToBase64,
+  folderKeyMisplaced,
   generateRandomKeyB64,
   hashMetadataV4,
+  sealFolderKey,
   unwrapKeyB64,
-  wrapKeyB64,
 } from './uploadCrypto.mjs'
 import { makeThumbnail, mediaKindOf, thumbnailSupport } from './thumbnail.mjs'
 import { networkRequest, readJson, resolveToken } from './network.mjs'
@@ -262,6 +264,9 @@ function flattenTree(nodes, out = new Map()) {
 // The folder's key, unwrapped down the chain from the root key; null when the
 // folder is gone or sits in the Bin (a binned folder is not a place to resume
 // into: the user threw it away).
+const refusedFolders = new WeakMap() // key cache -> ids whose key belongs to another folder
+const folderKeyRefused = (id, cache) => refusedFolders.get(cache)?.has(id) === true
+
 function folderKeyFor(id, byId, rootKeyB64, cache) {
   if (cache.has(id)) return cache.get(id)
   const node = byId.get(id)
@@ -271,6 +276,12 @@ function folderKeyFor(id, byId, rootKeyB64, cache) {
     if (parentKey) {
       try {
         key = unwrapKeyB64({ wrappingKeyB64: parentKey, wrappedKeyB64: node.fk_wrapped, ivB64: node.fk_iv })
+        // It still reads what is in the folder; callers that write check
+        // folderKeyRefused. Everything below such a folder counts too.
+        if (folderKeyRefused(node.parent_id, cache) || folderKeyMisplaced({ parentKeyB64: parentKey, folderId: id, folderKeyB64: key, ivB64: node.fk_iv })) {
+          if (!refusedFolders.has(cache)) refusedFolders.set(cache, new Set())
+          refusedFolders.get(cache).add(id)
+        }
       } catch {
         key = null
       }
@@ -287,7 +298,7 @@ async function prepareFolder({ rootKeyB64, name, parentId, parentKeyB64, isMedia
   const id = newRowBoundId()
   const envelope = await encryptNameV6({ name, folderKey: base64ToBytes(parentKeyB64), rowId: id })
   const folderKey = generateRandomKeyB64()
-  const wrapped = wrapKeyB64({ wrappingKeyB64: parentKeyB64, keyToWrapB64: folderKey })
+  const wrapped = sealFolderKey({ parentKeyB64, folderId: id, folderKeyB64: folderKey })
   const body = {
     id,
     name_encrypted: JSON.stringify(envelope),
@@ -302,7 +313,7 @@ async function prepareFolder({ rootKeyB64, name, parentId, parentKeyB64, isMedia
 
 function useExistingMedia(f, prepared) {
   const key = unwrapKeyB64({ wrappingKeyB64: prepared.parentKeyB64, wrappedKeyB64: f.fk_wrapped, ivB64: f.fk_iv })
-  return { id: f.id, key }
+  return { id: f.id, key, refused: folderKeyMisplaced({ parentKeyB64: prepared.parentKeyB64, folderId: f.id, folderKeyB64: key, ivB64: f.fk_iv }) }
 }
 
 async function sendFolder({ apiBaseUrl, accessToken, prepared }) {
@@ -594,13 +605,19 @@ export async function runPush({
     return childNames.get(parentId).get(want) ?? null
   }
 
+  // One such folder fails its own files; the rest of the push goes on.
+  const refuseMismatch = (rel, folder) => {
+    if (!folder?.refused) return folder
+    throw Object.assign(new Error(`${showName(rel || basename(source))}: ${FOLDER_KEY_MISMATCH}`), { serverCode: 'folderKeyMismatch' })
+  }
+
   const ensure = async (rel, name, parent, { create = true } = {}) => {
     const recorded = rel === '' ? state.rootFolderId : state.folders[rel]
     const node = recorded ? byId.get(recorded) : null
     if (node && (node.parent_id ?? null) === (parent?.id ?? null)) {
       const key = folderKeyFor(recorded, byId, rootKeyB64, keyCache)
       if (key) {
-        folderIds.set(rel, { id: recorded, key })
+        folderIds.set(rel, { id: recorded, key, refused: folderKeyRefused(recorded, keyCache) })
         return false
       }
     }
@@ -613,7 +630,7 @@ export async function runPush({
       if (existing) {
         const key = folderKeyFor(existing.id, byId, rootKeyB64, keyCache)
         if (key) {
-          folderIds.set(rel, { id: existing.id, key })
+          folderIds.set(rel, { id: existing.id, key, refused: folderKeyRefused(existing.id, keyCache) })
           state.folders[rel] = existing.id
           for (const k of Object.keys(state.files)) {
             const cut = k.lastIndexOf('/')
@@ -626,6 +643,7 @@ export async function runPush({
     }
     if (!create) return false
     if (folderLimitError) throw folderLimitError
+    refuseMismatch(rel.slice(0, Math.max(0, rel.lastIndexOf('/'))), parent)
     const prepared = await prepareFolder({
       rootKeyB64,
       name: topMedia ? 'Media' : vaultName(name),
@@ -694,6 +712,7 @@ export async function runPush({
     status(`note: your vault has ${byId.size} folders. Use ${tidyHint(media, source)} to find empty NAS folders from earlier pushes.`)
   }
   const topCreated = await ensure('', basename(source), null)
+  refuseMismatch('', folderIds.get(''))
   if (media) status(topCreated ? 'created your Media folder; uploading into it' : 'uploading into Media')
   else status(`${topCreated ? 'created' : 'resuming into'} vault folder "${showName(vaultName(basename(source)))}"`)
 
@@ -933,9 +952,9 @@ export async function runPush({
     let entry = { ...f, size: before.size, mtimeMs: before.mtimeMs }
     let folder
     try {
-      folder = await resolveFolder(f.dir)
+      folder = refuseMismatch(f.dir, await resolveFolder(f.dir))
     } catch (err) {
-      if (err.serverCode !== 'folderLimitReached') throw err
+      if (!['folderLimitReached', 'folderKeyMismatch'].includes(err.serverCode)) throw err
       summary.failed.push({ rel: f.rel, message: err.message })
       return
     }
@@ -1087,7 +1106,12 @@ export async function runPush({
   if (!stopping() && !folderLimitError) {
     try {
       await resolveFolder('')
-      for (const rel of scan.dirs) await resolveFolder(rel)
+      for (const rel of scan.dirs) {
+        await resolveFolder(rel).catch((err) => {
+          if (err.serverCode !== 'folderKeyMismatch') throw err
+          status(`could not create ${showName(rel)} in ${err.message}`)
+        })
+      }
     } catch (err) {
       if (err.serverCode !== 'folderLimitReached' && !signal?.aborted) throw err
     }
@@ -1103,4 +1127,4 @@ export async function runPush({
   return summary
 }
 
-export const _internals = { flattenTree, folderKeyFor, signatureOf, relative, sep, apiJson, withRetry }
+export const _internals = { flattenTree, folderKeyFor, folderKeyRefused, signatureOf, relative, sep, apiJson, withRetry }

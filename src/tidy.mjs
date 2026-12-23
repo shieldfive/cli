@@ -11,10 +11,11 @@ import { encryptNameV6 } from '@shieldfive/crypto/vault'
 
 import { _internals, isSystemDir, SYSTEM_DIR_NAMES } from './migrate.mjs'
 import { decryptStoredName, findVaultRoot } from './thumbnailBackfill.mjs'
-import { base64ToBytes, bytesToBase64, generateRandomKeyB64, hashMetadataV4, unwrapKeyB64, wrapKeyB64 } from './uploadCrypto.mjs'
+import { showName, terminalText } from './terminalText.mjs'
+import { FOLDER_KEY_MISMATCH, base64ToBytes, bytesToBase64, folderKeyMisplaced, generateRandomKeyB64, hashMetadataV4, sealFolderKey, unwrapKeyB64 } from './uploadCrypto.mjs'
 import { newRowBoundId } from './upload.mjs'
 
-const { apiJson, flattenTree, folderKeyFor, withRetry } = _internals
+const { apiJson, flattenTree, folderKeyFor, folderKeyRefused, withRetry } = _internals
 const MOVE_BATCH = 200 // MAX_BULK_FOLDERS in /api/folders/move
 const LIST_GAP_MS = 220 // /api/files allows 300 a minute
 const MOVE_GAP_MS = 6_500 // folders/move and folders/delete allow 10 a minute
@@ -188,6 +189,7 @@ export async function runTidy({
     binKey = made.key
   }
   if (!binKey) throw new Error('could not open your Bin folder with this vault key')
+  if (folderKeyMisplaced({ parentKeyB64: rootKeyB64, folderId: bin.id, folderKeyB64: binKey, ivB64: bin.fk_iv })) throw new Error(`your Bin: ${FOLDER_KEY_MISMATCH}`)
 
   // With --delete, gather everything into one folder inside the Bin and delete
   // that once: folders/delete allows 10 calls a minute, and an account can have
@@ -204,14 +206,23 @@ export async function runTidy({
   }
 
   const keyOfParent = (node) => (node.parent_id === bin.id ? binKey : node.parent_id ? folderKeyFor(node.parent_id, byId, rootKeyB64, keyCache) : rootKeyB64)
-  const toMove = container ? [...empty, ...inBin] : empty
+  // A folder whose key belongs to another folder stays where it is: sealing
+  // the key again would make it look right.
+  const movable = ({ node, name }) => {
+    const parentKeyB64 = keyOfParent(node)
+    const fk = unwrapKeyB64({ wrappingKeyB64: parentKeyB64, wrappedKeyB64: node.fk_wrapped, ivB64: node.fk_iv })
+    if (!folderKeyRefused(node.parent_id, keyCache) && !folderKeyMisplaced({ parentKeyB64, folderId: node.id, folderKeyB64: fk, ivB64: node.fk_iv })) return true
+    status(`left "${showName(name)}" in place: ${FOLDER_KEY_MISMATCH}`)
+    return false
+  }
+  const toMove = (container ? [...empty, ...inBin] : empty).filter(movable)
   const movePace = pacer(moveGapMs)
   for (let i = 0; i < toMove.length; i += MOVE_BATCH) {
     const batch = toMove.slice(i, i + MOVE_BATCH)
     const items = []
     for (const { node, name } of batch) {
       const fk = unwrapKeyB64({ wrappingKeyB64: keyOfParent(node), wrappedKeyB64: node.fk_wrapped, ivB64: node.fk_iv })
-      const w = wrapKeyB64({ wrappingKeyB64: target.key, keyToWrapB64: fk })
+      const w = sealFolderKey({ parentKeyB64: target.key, folderId: node.id, folderKeyB64: fk })
       const env = await encryptNameV6({ name, folderKey: base64ToBytes(target.key), rowId: node.id })
       items.push({ id: node.id, name_encrypted: JSON.stringify(env), nameHash: hashMetadataV4(name.toLowerCase(), rootKeyB64), fk_wrapped: w.wrapped, fk_iv: w.iv })
     }
@@ -284,7 +295,7 @@ export async function runTidy({
   async function createFolder({ name, parentId, parentKeyB64, isBin = false }) {
     const id = newRowBoundId()
     const key = generateRandomKeyB64()
-    const w = wrapKeyB64({ wrappingKeyB64: parentKeyB64, keyToWrapB64: key })
+    const w = sealFolderKey({ parentKeyB64, folderId: id, folderKeyB64: key })
     const env = await encryptNameV6({ name, folderKey: base64ToBytes(parentKeyB64), rowId: id })
     const res = await withRetry(() =>
       apiJson(apiBaseUrl, accessToken, '/api/folders/create', {

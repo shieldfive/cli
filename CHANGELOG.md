@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Security
+
+- A folder key made for another folder is refused: `sf push`, `sf tidy`, `sf doctor` and `sf serve webdav` add, rename
+  and move nothing under it, and say why. Files in it can still be downloaded. Folders made or moved here now carry
+  their id in the sealed key; other clients open them as before.
+
 ## 0.7.3 - 2026-12-23
 
 ### Changed
