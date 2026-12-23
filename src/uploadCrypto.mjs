@@ -4,7 +4,7 @@
 // default format, written by @shieldfive/crypto (see the end of this file). Same @noble versions as the apps
 // (@noble/ciphers@2, @noble/hashes@2) so the bytes match.
 
-import { createHash, createHmac, webcrypto } from 'node:crypto'
+import { createHash, createHmac, hkdfSync, webcrypto } from 'node:crypto'
 
 import { gcm } from '@noble/ciphers/aes.js'
 import { argon2id } from '@noble/hashes/argon2.js'
@@ -51,8 +51,7 @@ export function generateRandomKeyB64(bytes = 32) {
   return bytesToBase64(randomBytes(bytes))
 }
 
-export function wrapKeyB64({ wrappingKeyB64, keyToWrapB64 }) {
-  const iv = randomBytes(12)
+export function wrapKeyB64({ wrappingKeyB64, keyToWrapB64, iv = randomBytes(12) }) {
   const ciphertext = aesGcmEncrypt(
     base64ToBytes(wrappingKeyB64),
     iv,
@@ -67,6 +66,38 @@ export function unwrapKeyB64({ wrappingKeyB64, wrappedKeyB64, ivB64 }) {
     base64ToBytes(ivB64),
   ).decrypt(base64ToBytes(wrappedKeyB64))
   return bytesToBase64(plaintext)
+}
+
+// ── Folder keys ──────────────────────────────────────────────────────────────
+// A folder's sealed key names its folder in the 12-byte IV (spec/vault-formats.md
+// § 1.1 in shieldfive/crypto; fixed vector in test/folderKeys.test.mjs). Same
+// columns and cipher as before, so every client opens it like any other seal.
+
+export const FOLDER_KEY_MISMATCH =
+  'the key of this vault folder does not match the folder, so nothing can be added to it, renamed in it or moved with it. ' +
+  'Its files can still be downloaded. Contact support@shieldfive.com'
+
+function folderKeyIv(parentKeyB64, folderId, folderKeyB64) {
+  const folderKey = base64ToBytes(folderKeyB64)
+  const key = Buffer.from(hkdfSync('sha256', base64ToBytes(parentKeyB64), '', 'shieldfive/v1/folder-key-wrap/iv', 32))
+  const mac = (...parts) => parts.reduce((h, part) => h.update(part), createHmac('sha256', key)).digest()
+  return Buffer.concat([
+    mac(Uint8Array.of(1), folderKey).subarray(0, 4),
+    mac(Uint8Array.of(2), folderId.toLowerCase(), folderKey).subarray(0, 8),
+  ])
+}
+
+/** Seal a folder's key under its parent's key, for this folder only. */
+export function sealFolderKey({ parentKeyB64, folderId, folderKeyB64 }) {
+  const iv = new Uint8Array(folderKeyIv(parentKeyB64, folderId, folderKeyB64))
+  return wrapKeyB64({ wrappingKeyB64: parentKeyB64, keyToWrapB64: folderKeyB64, iv })
+}
+
+/** True when an opened folder key was sealed for another folder. Seals from older apps say nothing: false. */
+export function folderKeyMisplaced({ parentKeyB64, folderId, folderKeyB64, ivB64 }) {
+  const iv = Buffer.from(ivB64, 'base64')
+  const expected = folderKeyIv(parentKeyB64, folderId, folderKeyB64)
+  return iv.length === 12 && iv.subarray(0, 4).equals(expected.subarray(0, 4)) && !iv.equals(expected)
 }
 
 export function hashMetadataV4(input, rootKeySecret) {

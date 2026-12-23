@@ -596,7 +596,8 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, readOn
       const status = error.davStatus ?? (error.serverCode === 'storage_limit_exceeded' ? 507
         : error.status === 413 ? 413 : error.status === 429 ? 503 : 502)
       if (status === 503) res.setHeader('Retry-After', '10')
-      res.writeHead(status, { Connection: 'close' }).end()
+      if (error.reason) res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+      res.writeHead(status, { Connection: 'close' }).end(error.reason)
     } finally {
       active--
     }

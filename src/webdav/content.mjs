@@ -15,9 +15,10 @@ const aes = await import(new URL('suites/aes-gcm-v1/index.js', cryptoEntry))
 const pq = await import(new URL('suites/pq-hybrid-v1/index.js', cryptoEntry))
 
 export class DavError extends Error {
-  constructor(status) {
-    super(`WebDAV request failed (${status})`)
+  constructor(status, reason) {
+    super(reason ?? `WebDAV request failed (${status})`)
     this.davStatus = status
+    this.reason = reason
   }
 }
 
