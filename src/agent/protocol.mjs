@@ -136,8 +136,10 @@ export function parseRequest(line) {
         throw new ProtocolError('bad_request', 'WebDAV port must be between 0 and 65535.')
       }
       try {
-        const { bind, username, password } = webDavOptions(args)
-        return { id, op, args: { port: args.port, bind, username, password, readOnly: args.readOnly === true, progress: true } }
+        const { bind, username, password, loopback } = webDavOptions(args)
+        const mount = args.mount === true
+        if (mount && (!loopback || username !== undefined)) throw new Error('A drive only connects to a bridge on this computer, with its own credentials.')
+        return { id, op, args: { port: args.port, bind, username, password, readOnly: args.readOnly === true, progress: true, ...(mount && { mount }) } }
       } catch (error) {
         throw new ProtocolError('bad_request', error.message)
       }

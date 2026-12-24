@@ -108,6 +108,7 @@ sf push <folder> [--include-dotfiles]        copy a whole folder tree into a new
 sf names [--migrate] [--count-only]          list encrypted-vault names locally (server opt-in)
 sf doctor                                    check API, clock, and storage connectivity
 sf sync <folder> [--watch] [--interval=N]    upload new/changed files; --watch keeps a poll loop (N seconds, default 5)
+sf mount [--read-only]
 sf serve webdav [--bind=<addr>] [--port=N] [--read-only]
 sf verify <file>...                          report whether each file is safely stored in your vault
 sf encrypt <folder>                          encrypt each file locally, upload nothing (no account needed)
@@ -307,6 +308,32 @@ Your vault gets a folder named `dropbox-export` with the same tree inside. The
 command exits 0 only when every file is in the vault. Uploads do not count
 toward your monthly download allowance. `sf push` copies once; it does not keep
 the folder in sync afterwards.
+
+## Open your vault as a drive
+
+```sh
+sf login
+sf mount
+```
+
+On macOS the vault opens as a folder named `ShieldFive` in your home folder and
+as a drive in Finder. On Linux it opens in the file manager through GVfs (on
+Debian and Ubuntu, install `gvfs-backends`). Files are decrypted on your
+computer when you open them and encrypted before they leave it. Deleting a file
+moves it to the Bin. Add `--read-only` to rule out changes.
+
+Keep the window open while you use the drive, and press Ctrl+C to disconnect.
+If a file is still in use, `sf mount` says so, and a second Ctrl+C disconnects
+anyway.
+
+- While the drive is connected, your system can keep temporary decrypted copies
+  of the files you open on your disk.
+- macOS writes hidden files next to yours (`._name`, `.DS_Store`). They stay in
+  memory until you disconnect and never reach your vault, so Finder tags and
+  comments are not kept.
+- A drive needs a connection. It is not a synced folder.
+- Windows refuses to send a password to a drive without HTTPS, so use the
+  rclone mount below there.
 
 ## WebDAV and rclone access
 

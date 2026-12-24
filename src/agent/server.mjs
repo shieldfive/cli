@@ -359,6 +359,7 @@ export function createAgent({
           pushInventory: true,
           webdav: true,
           webdavBind: true,
+          webdavMount: true,
           account: session.userId,
           idleLocksInSec: Math.max(0, Math.round((idleDeadline - now()) / 1000)),
           pid: process.pid,

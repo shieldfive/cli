@@ -13,7 +13,16 @@ import { createVault } from '../../src/webdav/vault.mjs'
 
 const CHUNK = 5 * 1024 * 1024
 
-export async function fixture({ readOnly = false, pageSize = 100, beforeSession, beforeMove, batch = false, separateProcess = false, lan = false } = {}) {
+const md5 = (text) => createHash('md5').update(text).digest('hex')
+/** What a WebDAV client answers to the bridge's Digest challenge. */
+export function digestHeader({ username, password, nonce }, method, uri) {
+  const nc = '00000001'
+  const cnonce = randomBytes(8).toString('hex')
+  const response = md5([md5(`${username}:ShieldFive:${password}`), nonce, nc, cnonce, 'auth', md5(`${method}:${uri}`)].join(':'))
+  return `Digest username="${username}", realm="ShieldFive", nonce="${nonce}", uri="${uri}", qop=auth, nc=${nc}, cnonce="${cnonce}", response="${response}", algorithm=MD5`
+}
+
+export async function fixture({ readOnly = false, pageSize = 100, beforeSession, beforeMove, batch = false, separateProcess = false, lan = false, mount = false } = {}) {
   const rootKey = randomBytes(32)
   const files = new Map()
   const folders = new Map()
@@ -167,7 +176,7 @@ export async function fixture({ readOnly = false, pageSize = 100, beforeSession,
     task = serveWebDav({
       propertyDirectory, uploadDirectory,
       ...(lanCredentials && { bind: '0.0.0.0', ...lanCredentials }),
-      apiBaseUrl, accessToken: 'test-bearer', rootKey, signal: controller.signal, onReady, readOnly,
+      apiBaseUrl, accessToken: 'test-bearer', rootKey, signal: controller.signal, onReady, readOnly, mount,
       makeVault(options) {
         return createVault({
           ...options,
@@ -197,6 +206,11 @@ export async function fixture({ readOnly = false, pageSize = 100, beforeSession,
     if (lan) url = url.replace('0.0.0.0', '127.0.0.1')
     const authorization = 'Basic ' + Buffer.from(username + ':' + password).toString('base64')
     connection = { url, credentials, username, password, authorization }
+    if (mount) {
+      const { headers, body } = await httpRequest(url, { method: 'OPTIONS' })
+      await body.dump()
+      connection.nonce = /nonce="([^"]+)"/.exec(headers['www-authenticate'])[1]
+    }
     return connection
   }
   async function stopBridge(crash = false) {
@@ -214,7 +228,7 @@ export async function fixture({ readOnly = false, pageSize = 100, beforeSession,
     },
     async request(path, method, init = {}) {
       const { statusCode, headers, body } = await httpRequest(new URL(path, connection.url), {
-        ...init, method, headers: { Authorization: connection.authorization, ...init.headers },
+        ...init, method, headers: { Authorization: mount ? digestHeader(connection, method, path) : connection.authorization, ...init.headers },
       })
       const stream = method === 'HEAD' || [204, 304].includes(statusCode) ? null : Readable.toWeb(body)
       return new Response(stream, { status: statusCode, headers })

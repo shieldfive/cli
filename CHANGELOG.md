@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- `sf mount` opens your vault as a drive in Finder on macOS, and in the file manager on Linux. Ctrl+C disconnects it.
+  The hidden files macOS writes next to every file (`._name`, `.DS_Store`) stay out of the vault.
+
 ## 0.7.5 - 2026-12-23
 
 ### Security
