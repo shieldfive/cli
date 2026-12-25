@@ -32,7 +32,7 @@ const STOP_NETWORK_BUDGET_MS = 5_000
 // Only these count as use for the idle lock. A status probe does no work; if it
 // counted, a shell prompt or a health check polling `sf status` would keep the
 // agent unlocked forever.
-const USE_OPS = new Set(['doctor', 'upload', 'sync', 'push', 'tidy', 'thumbnails', 'verify'])
+const USE_OPS = new Set(['quota', 'doctor', 'upload', 'sync', 'push', 'tidy', 'thumbnails', 'verify'])
 
 class AgentError extends Error {
   constructor(code, message) {
@@ -354,6 +354,7 @@ export function createAgent({
         return {
           unlocked: !stopping,
           networkDeadlines: true,
+          storageQuota: true,
           storageAddressFamilies: true,
           nativeDirectFallback: true,
           pushInventory: true,
@@ -364,6 +365,10 @@ export function createAgent({
           idleLocksInSec: Math.max(0, Math.round((idleDeadline - now()) / 1000)),
           pid: process.pid,
         }
+      case 'quota': {
+        const { fetchStorageQuota } = await import('../storageQuota.mjs')
+        return fetchStorageQuota({ apiBaseUrl: config.apiBaseUrl, accessToken })
+      }
       case 'doctor': {
         const { runDoctor } = await import('../doctor.mjs')
         const rootKey = Buffer.from(key)

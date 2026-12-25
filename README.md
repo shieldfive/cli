@@ -102,6 +102,7 @@ npm test
 ```
 sf login [--remember] [--idle=<hours>]       sign in and start the agent (locks after 8 h idle)
 sf status                                    is an agent running, and for which account
+sf quota                                     show account storage usage and allowance
 sf logout [--everywhere]                     revoke the session and stop the agent; --everywhere signs out every device
 sf push <folder> [--include-dotfiles]        copy a whole folder tree into a new vault folder; rerun to resume
                  [--media] [--no-thumbnails] into Media instead; skip encrypted previews
