@@ -13,6 +13,8 @@ import { emptyProperty, propertyKey, propertyStore, propertyUpdates, readXml, xm
 import { DavError, spoolBody } from './content.mjs'
 import { isLoopbackAddress, webDavOptions } from './options.mjs'
 import { createVault, validName } from './vault.mjs'
+import { digestAuth } from './digest.mjs'
+import { withSessionFiles } from './sessionFiles.mjs'
 
 const run = promisify(execFile)
 
@@ -161,9 +163,10 @@ function selectRange(req, entry) {
   return { start, end }
 }
 
-function makeHandler({ vault, authority, loopback, expectedAuthorization, readOnly, onActivity, deadProperties, uploads }) {
+function makeHandler({ vault, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, deadProperties, uploads }) {
   const methods = [...READ_METHODS, ...(readOnly ? [] : WRITE_METHODS)]
   const locks = createLocks(href)
+  const stagingName = (name) => vault.stagingName?.(name, temporaryName()) ?? temporaryName()
   let active = 0
   let replacing = Promise.resolve()
   const writes = new Set()
@@ -226,7 +229,7 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, readOn
     if (preserveProperties) await copyProperties(old, staged)
     signal.throwIfAborted()
     if (old.folder === staged.folder) {
-      await vault.swap(old, staged, parent, name, temporaryName())
+      await vault.swap(old, staged, parent, name, stagingName(name))
       return
     }
     // Files and collections use separate bulk RPCs.
@@ -356,7 +359,7 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, readOn
         if (req.headers['upload-complete'] === 'true') {
           if (req.headers['transfer-encoding'] || Number(req.headers['content-length'])) throw new DavError(400)
           if (req.headers['upload-length'] !== String(upload.offset)) throw new DavError(409)
-          const staged = await vault.put(parent, entry ? temporaryName() : name, upload.read(signal), upload.offset, signal)
+          const staged = await vault.put(parent, entry ? stagingName(name) : name, upload.read(signal), upload.offset, signal)
           if (entry) await replace(entry, staged, parent, name, signal)
           await upload.remove()
           return res.writeHead(entry ? 204 : 201).end()
@@ -384,7 +387,7 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, readOn
         const spool = size === null ? await spoolBody(body, signal, MAX_PUT) : null
         size ??= spool.size
         try {
-          const staged = await vault.put(parent, entry ? temporaryName() : name, spool ? spool.read() : body, size, signal)
+          const staged = await vault.put(parent, entry ? stagingName(name) : name, spool ? spool.read() : body, size, signal)
           if (entry) {
             const current = replacing.then(() => replace(entry, staged, parent, name, signal))
             replacing = current.catch(() => {})
@@ -417,7 +420,7 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, readOn
           else await vault.move(entry, dest.parent, dest.name)
           locks.removeTree(parts)
         } else {
-          const name = dest.entry ? temporaryName() : dest.name
+          const name = dest.entry ? stagingName(dest.name) : dest.name
           const staged = await copy(entry, dest.parent, name, depth, signal)
           if (dest.entry) await replace(dest.entry, staged, dest.parent, dest.name, signal, false)
         }
@@ -450,12 +453,12 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, readOn
       Object.keys(h).some((name) => name.startsWith('sec-fetch-') || name.startsWith('x-forwarded-') || name === 'forwarded')) {
       throw new DavError(403)
     }
-    const authorization = Buffer.from(h.authorization?.replace(/^basic +/i, 'Basic ') ?? '')
-    const authenticated = authorization.length === expectedAuthorization.length &&
+    const authorization = Buffer.from(digest ? '' : h.authorization?.replace(/^basic +/i, 'Basic ') ?? '')
+    const authenticated = digest ? digest.accepts(req) : authorization.length === expectedAuthorization.length &&
       timingSafeEqual(expectedAuthorization, authorization)
     authorization.fill(0)
     if (!authenticated) {
-      res.setHeader('WWW-Authenticate', 'Basic realm="ShieldFive WebDAV"')
+      res.setHeader('WWW-Authenticate', digest?.challenge ?? 'Basic realm="ShieldFive WebDAV"')
       throw new DavError(401)
     }
 
@@ -604,10 +607,11 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, readOn
   }
 }
 
-export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, readOnly = false, signal, onReady, onActivity, makeVault = createVault, propertyDirectory, uploadDirectory, bind, username, password }) {
+export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, readOnly = false, signal, onReady, onActivity, makeVault = createVault, propertyDirectory, uploadDirectory, bind, username, password, mount = false }) {
   signal.throwIfAborted()
   const settings = webDavOptions({ bind, username, password })
   const { loopback } = settings
+  if (mount && (!loopback || username !== undefined)) throw new Error('A drive only connects to a bridge on this computer, with its own credentials.')
   const generated = username === undefined
   username ??= randomBytes(12).toString('hex')
   password ??= randomBytes(32).toString('base64url')
@@ -615,7 +619,9 @@ export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, 
   let credentials
   const expectedAuthorization = Buffer.from('Basic ' + Buffer.from(`${username}:${password}`).toString('base64'))
   const lifetime = new AbortController()
-  const vault = makeVault({ apiBaseUrl, accessToken, rootKey, signal: lifetime.signal })
+  const files = makeVault({ apiBaseUrl, accessToken, rootKey, signal: lifetime.signal })
+  const vault = mount ? withSessionFiles(files) : files
+  const digest = mount ? digestAuth({ username, password }) : null
   let handle
   const dispatch = (req, res) => {
     if (!handle) return res.writeHead(503, { Connection: 'close' }).end()
@@ -645,7 +651,7 @@ export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, 
     const { address, family, port: listeningPort } = server.address()
     const authority = `${family === 'IPv6' ? `[${address}]` : address}:${listeningPort}`
     const url = `http://${authority}/`
-    handle = makeHandler({ vault, authority, loopback, expectedAuthorization, readOnly, onActivity, deadProperties: propertyStore(rootKey, propertyDirectory), uploads: resumableUploads(rootKey, uploadDirectory) })
+    handle = makeHandler({ vault, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, deadProperties: propertyStore(rootKey, propertyDirectory), uploads: resumableUploads(rootKey, uploadDirectory) })
     signal.throwIfAborted()
     signal.addEventListener('abort', stop, { once: true })
     const closed = once(server, 'close')

@@ -16,6 +16,7 @@ import { webcrypto } from 'node:crypto'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
+import { assertMountSupported, driveSession } from './mount.mjs'
 import { webDavOptions, webDavReady } from './webdav/options.mjs'
 import { checkRememberedBackend, rememberedSessionStore } from './rememberedSession.mjs'
 import { storageOutput } from './storageOutput.mjs'
@@ -51,6 +52,8 @@ function usage() {
       '                              earlier push made to the Bin [--dry-run] [--yes] [--delete]',
       '  sync <folder> [--watch]     upload new and changed files',
       '                              [--interval=<seconds>]  poll interval for --watch (default 5)',
+      '  mount [--read-only]          open your vault as a drive in Finder or your file manager',
+      '                              (macOS and Linux; Ctrl+C disconnects it)',
       '  serve webdav [--bind=<addr>] [--port=<port>] [--read-only]',
       '                              [--username=<name>] with SF_WEBDAV_PASSWORD, --password-file=<path>',
       '                              or --password (asks for it)',
@@ -951,7 +954,15 @@ async function webDavPassword(flags) {
   return flags.password
 }
 
-async function cmdWebDav(flags) {
+async function cmdMount(flags) {
+  assertMountSupported()
+  if (Object.keys(flags).some((name) => !['read-only', 'allow-legacy-login'].includes(name))) {
+    throw new Error('Usage: sf mount [--read-only]')
+  }
+  await cmdWebDav(flags, { mount: true })
+}
+
+async function cmdWebDav(flags, { mount = false } = {}) {
   const value = flags.port ?? '0'
   if (typeof value !== 'string' || !/^\d+$/.test(value) || Number(value) > 65535) {
     throw new Error('--port must be a number between 0 and 65535')
@@ -964,16 +975,23 @@ async function cmdWebDav(flags) {
   }
   const { loopback, ...dav } = webDavOptions({
     bind: flags.bind,
-    username: flags.username ?? process.env.SF_WEBDAV_USERNAME,
-    password: await webDavPassword(flags),
+    // A drive always gets one-time credentials of its own.
+    username: mount ? undefined : flags.username ?? process.env.SF_WEBDAV_USERNAME,
+    password: mount ? undefined : await webDavPassword(flags),
   })
-  const options = { ...dav, port: Number(value), readOnly: flags['read-only'] === true }
+  const options = { ...dav, port: Number(value), readOnly: flags['read-only'] === true, ...(mount && { mount }) }
   if (!loopback) {
     process.stderr.write('Warning: WebDAV uses plain HTTP. Basic credentials and files cross the network in clear text unless you put TLS in front.\n')
   }
   const controller = new AbortController()
   const signals = ['SIGINT', 'SIGTERM', ...(process.platform === 'win32' ? [] : ['SIGHUP'])]
-  const stop = () => controller.abort()
+  const drive = mount ? driveSession({
+    endBridge: () => controller.abort(),
+    print: (text) => stdout(`${text}\n`),
+    warn: (text) => process.stderr.write(`${text}\n`),
+  }) : null
+  const stop = () => { if (drive) void drive.stop(); else controller.abort() }
+  const report = (text) => { if (drive) drive.line(text); else stdout(`${text}\n`) }
   for (const signal of signals) process.on(signal, stop)
   try {
     let agent = await runningAgentWithWarning() ?? await resumeRememberedAgent()
@@ -983,10 +1001,10 @@ async function cmdWebDav(flags) {
       if (!agent) throw new Error('The remembered WebDAV agent did not start.')
     }
     if (agent) {
-      if (!agent.webdav || ((!loopback || options.username !== undefined || flags.bind !== undefined) && !agent.webdavBind)) throw new Error('Run sf logout and sf login to start the upgraded agent.')
+      if (!agent.webdav || ((!loopback || options.username !== undefined || flags.bind !== undefined) && !agent.webdavBind) || (mount && !agent.webdavMount)) throw new Error('Run sf logout and sf login to start the upgraded agent.')
       const { request } = await import('./agent/client.mjs')
       await request('webdav', options, {
-        timeoutMs: 0, signal: controller.signal, onProgress: (line) => stdout(`${line}\n`),
+        timeoutMs: 0, signal: controller.signal, onProgress: report,
       })
       return
     }
@@ -1000,7 +1018,7 @@ async function cmdWebDav(flags) {
         apiBaseUrl: cfg.apiBaseUrl, rootKey: session.rootKey,
         accessToken: createSessionTokens({ ...session, refresh: session.refreshSession }),
         ...options, signal: controller.signal,
-        onReady: (ready) => stdout(`${webDavReady(ready)}\n`),
+        onReady: (ready) => report(webDavReady(ready)),
       })
     } finally {
       session.rootKey.fill(0)
@@ -1008,8 +1026,10 @@ async function cmdWebDav(flags) {
   } catch (error) {
     if (!controller.signal.aborted) throw error
   } finally {
+    await drive?.bridgeEnded()
     for (const signal of signals) process.off(signal, stop)
   }
+  if (drive?.failed) process.exitCode = 1
 }
 
 const STATE_LABELS = {
@@ -1124,6 +1144,9 @@ async function main() {
   } else if (cmd === 'serve') {
     if (folder !== 'webdav' || positionals.length !== 1) throw new Error('Usage: sf serve webdav [--bind=<addr>] [--port=<port>] [--read-only]')
     await cmdWebDav(flags)
+  } else if (cmd === 'mount') {
+    if (positionals.length) throw new Error('Usage: sf mount [--read-only]')
+    await cmdMount(flags)
   } else if (cmd === 'verify') {
     await cmdVerify(positionals)
   } else {
