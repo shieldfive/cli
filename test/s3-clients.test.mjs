@@ -40,7 +40,9 @@ async function setup(t, fixtureOptions) {
 test('rclone: copy, sync, check, rename, mtimes, delete, crypt', options, async (t) => {
   const { f, rclone, connect, config, src, dst } = await setup(t)
   await mkdir(join(src, 'sub/deeper'), { recursive: true })
-  const names = ['zero', 'résumé 日本語 🎉.txt', 'a+b & c=d%20?#.txt', "quote's \"x\".txt", ' spaces ', 'sub/deeper/large.mp4']
+  let names = ['zero', 'résumé 日本語 🎉.txt', 'a+b & c=d%20?#.txt', "quote's \"x\".txt", ' spaces ', 'sub/deeper/large.mp4']
+  // Windows itself cannot make a file with these.
+  if (process.platform === 'win32') names = names.filter((name) => !/[?"]| $/.test(name))
   for (let i = 0; i < 20; i++) names.push(`sub/small-${i}`)
   for (const [i, name] of names.entries()) await writeFile(join(src, name), randomBytes(name.includes('large') ? 12 * 1024 * 1024 : i * 19))
   await rclone('copy', src, 'sf:shieldfive/set')
