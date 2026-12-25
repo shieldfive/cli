@@ -130,10 +130,14 @@ export function createS3Handler({ vault, credentials, stateDirectory, onActivity
     for (const part of parts) level = level.flatMap((folder) => folder.folders.get(part) ?? [])
     return level
   }
-  function fileAt(root, parts) {
-    const found = foldersAt(root, parts.slice(0, -1)).flatMap((folder) => folder.files.get(parts.at(-1)) ?? [])
-    return found.reduce((newest, entry) => !newest || entry.mtime > newest.mtime ? entry : newest, undefined)
-  }
+  /** Every file under one key, the newest first. S3 shows only that one. */
+  const filesAt = (root, parts) => foldersAt(root, parts.slice(0, -1))
+    .flatMap((folder) => folder.files.get(parts.at(-1)) ?? []).sort((a, b) => b.mtime - a.mtime || (a.id < b.id ? 1 : -1))
+  /** All of them to the Bin, or an older one would appear in place of the newest. */
+  const binAll = (files) => Promise.all(files.map(async (file) => {
+    await vault.trash(file)
+    await forgetDetails(file)
+  }))
   async function ensureFolder(parts) {
     let folder = vault.root
     for (let depth = 1; depth <= parts.length; depth++) {
@@ -238,7 +242,7 @@ export function createS3Handler({ vault, credentials, stateDirectory, onActivity
   async function find(key) {
     const { parts, folder } = keyParts(key)
     const { root } = await vault.refresh()
-    const entry = folder ? foldersAt(root, parts)[0] : fileAt(root, parts)
+    const [entry] = (folder ? foldersAt : filesAt)(root, parts)
     if (!entry) throw new S3Error(404, 'NoSuchKey', 'There is no such file.')
     return entry
   }
@@ -314,7 +318,8 @@ export function createS3Handler({ vault, credentials, stateDirectory, onActivity
     const { parts } = keyParts(key)
     return exclusive(key, async () => {
       const { root } = await vault.refresh()
-      const old = fileAt(root, parts)
+      const all = filesAt(root, parts)
+      const [old] = all
       if (headers['if-none-match'] === '*' && old) throw new S3Error(412, 'PreconditionFailed', 'There is a file with this name.')
       if (headers['if-match']) {
         if (!old) throw new S3Error(404, 'NoSuchKey', 'There is no such file.')
@@ -324,10 +329,7 @@ export function createS3Handler({ vault, credentials, stateDirectory, onActivity
       const entry = await vault.put(folder, parts.at(-1), source, size, signal)
       if (typeof details === 'function') details = details()
       await saveDetails(entry, details)
-      if (old) {
-        await vault.trash(old)
-        await forgetDetails(old)
-      }
+      await binAll(all)
       return { entry, etag: etagOf(entry, details) }
     })
   }
@@ -399,16 +401,11 @@ export function createS3Handler({ vault, credentials, stateDirectory, onActivity
     await exclusive(key, async () => {
       const { root } = await vault.refresh()
       // Deleting "a/" removes a folder only when it is empty, as in S3.
-      const entry = folder
-        ? foldersAt(root, parts).find((found) => !found.files.size && !found.folders.size && !found.top)
-        : fileAt(root, parts)
       // S3 answers the same when there was nothing. A read-only key must not.
-      if (!entry) {
-        if (!vault.writable) throw new S3Error(403, 'AccessDenied', 'This program key can only read.')
-        return
-      }
-      await vault.trash(entry)
-      if (!entry.folder) await forgetDetails(entry)
+      if (!vault.writable) throw new S3Error(403, 'AccessDenied', 'This program key can only read.')
+      if (!folder) return binAll(filesAt(root, parts))
+      const empty = foldersAt(root, parts).find((found) => !found.files.size && !found.folders.size && !found.top)
+      if (empty) await vault.trash(empty)
     })
   }
 

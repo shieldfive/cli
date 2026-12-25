@@ -96,6 +96,10 @@ test('two files with one name: the newest is the one a program sees', async (t) 
   const again = s3Client(await f.s3())
   assert.equal((await again('GET', `${B}/x`)).text, 'new!')
   assert.deepEqual(keysOf(await again('GET', B)), ['x'])
+  // Deleting the name removes both: the old one must not come back.
+  await again('DELETE', `${B}/x`)
+  assert.deepEqual(keysOf(await again('GET', B)), [])
+  assert.equal((await f.tree(f.trashId)).length, 2)
   assert.ok(s3)
 })
 
