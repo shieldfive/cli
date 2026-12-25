@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-25
+
 ### Added
 
 - `sf mount` opens your vault as a drive in Finder on macOS, and in the file manager on Linux. Ctrl+C disconnects it.
