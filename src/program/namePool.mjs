@@ -5,6 +5,8 @@
 import { availableParallelism } from 'node:os'
 import { Worker } from 'node:worker_threads'
 
+import { DavError } from '../webdav/content.mjs'
+
 export function createNamePool({ size = Math.max(1, Math.min(8, availableParallelism() - 1)) } = {}) {
   const workers = []
   const idle = []
@@ -24,14 +26,14 @@ export function createNamePool({ size = Math.max(1, Math.min(8, availableParalle
       idle.push(w)
       pump()
     })
-    // A crashed worker must not strand its job: fail that name (it shows as
-    // unavailable), drop the worker and start a replacement.
+    // A crashed worker must not strand its job, and its silence says nothing
+    // about the name: fail the whole call, drop the worker, start a replacement.
     w.on('error', () => {})
     w.on('exit', () => {
       for (const [id, job] of pending) {
         if (job.worker === w) {
           pending.delete(id)
-          job.resolve(null)
+          job.reject(new DavError(503, 'Names could not be read. Try again.'))
         }
       }
       const i = workers.indexOf(w)
@@ -81,9 +83,9 @@ export function createNamePool({ size = Math.max(1, Math.min(8, availableParalle
   function run(msg) {
     if (closing) return Promise.resolve(null)
     if (!workers.length) for (let i = 0; i < size; i++) startWorker()
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const id = ++seq
-      queue.push({ msg: { id, ...msg }, resolve })
+      queue.push({ msg: { id, ...msg }, resolve, reject })
       pump()
     })
   }

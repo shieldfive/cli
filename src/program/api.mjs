@@ -29,7 +29,7 @@ function refusal(status, body) {
               : status === 404 || status === 409 || status === 403 ? [status]
                 : status === 429 || status === 503 ? [503]
                   : [502]
-  return Object.assign(new DavError(davStatus, reason), { code, apiStatus: status })
+  return Object.assign(new DavError(davStatus, reason), { code, apiStatus: status, stored: body?.stored === true })
 }
 
 export function createProgramApi({ credential, apiBaseUrl, signal, fetchImpl = fetch }) {
@@ -41,22 +41,27 @@ export function createProgramApi({ credential, apiBaseUrl, signal, fetchImpl = f
 
   // `repeat` marks requests that can be sent again after a lost answer. A 429 is
   // always safe to repeat: the server refused before doing anything.
-  async function send(method, path, { body, repeat = method === 'GET' } = {}) {
+  async function send(method, path, { body, repeat = method === 'GET', stream = false } = {}) {
     for (let attempt = 1; ; attempt++) {
       signal.throwIfAborted()
       let res
       let failure
+      const late = new AbortController()
+      const timer = setTimeout(() => late.abort(new Error('No answer in time')), TIMEOUT_MS)
       try {
         res = await fetchImpl(new URL(`/api/agent/v1${path}`, origin), {
-          method, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
+          method, redirect: 'error', signal: AbortSignal.any([signal, late.signal]),
           headers: { authorization, ...(body && { 'content-type': 'application/json' }) },
           body: body && JSON.stringify(body),
         })
-        if (res.ok) return res
+        // The limit is for an answer that never starts. A file may take longer.
+        if (res.ok) return stream ? res : await res.json()
         failure = refusal(res.status, await res.json().catch(() => null))
       } catch (cause) {
         signal.throwIfAborted()
         failure = Object.assign(new DavError(503, 'Could not reach ShieldFive.'), { cause, lost: true })
+      } finally {
+        clearTimeout(timer)
       }
       const again = res?.status === 429 ? failure.davStatus === 503 : repeat && failure.davStatus >= 502 && failure.davStatus !== 507
       if (!again || attempt >= ATTEMPTS) throw failure
@@ -64,7 +69,7 @@ export function createProgramApi({ credential, apiBaseUrl, signal, fetchImpl = f
       await delay(Math.min(wait, 60_000), undefined, { signal })
     }
   }
-  const call = async (...args) => (await send(...args)).json()
+  const call = send
 
   async function listAll(path, key) {
     const rows = []
@@ -88,23 +93,27 @@ export function createProgramApi({ credential, apiBaseUrl, signal, fetchImpl = f
     trash: (items) => call('POST', '/trash', { body: { items } }),
     startUpload: (body) => call('POST', '/files', { body }),
     cancelUpload: (id) => call('DELETE', `/files/${id}`),
+    /**
+     * Returns only when the server says that this file is stored. Anything else
+     * throws, and the caller must keep the file it was going to replace.
+     */
     async finalizeUpload(id, body) {
-      for (let attempt = 1, lost = false; ; attempt++) {
+      for (let attempt = 1; ; attempt++) {
         try {
           return await call('POST', `/files/${id}/finalize`, { body })
         } catch (error) {
-          // The answer to an earlier try was lost and the upload is already
-          // finished: finalizing is once per upload.
-          if (lost && error.davStatus === 409) return {}
-          if (attempt >= ATTEMPTS || error.davStatus !== 502 && error.davStatus !== 503) throw error
-          lost ||= error.lost === true || error.davStatus === 502
+          // Finished by an earlier try whose answer was lost.
+          if (error.apiStatus === 409 && error.stored) return {}
+          // No answer, a server error, or an earlier try still at work.
+          const unsure = error.lost || error.apiStatus >= 500 || error.apiStatus === 409
+          if (!unsure || attempt >= ATTEMPTS) throw error
           await delay(1000 * attempt, undefined, { signal })
         }
       }
     },
     /** Where the ciphertext is: a short-lived `url`, or the bytes in `body`. */
-    async download(id) {
-      const res = await send('POST', `/files/${id}/download?url=json`, { repeat: true })
+    async download(id, renew) {
+      const res = await send('POST', `/files/${id}/download?url=json${renew ? `&renew=${encodeURIComponent(renew)}` : ''}`, { repeat: true, stream: true })
       return res.headers.get('content-type')?.startsWith('application/json') ? res.json() : { body: res.body }
     },
   }

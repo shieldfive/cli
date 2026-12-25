@@ -27,13 +27,13 @@ export async function programFixture({ scopes = ['read', 'organize', 'write'], f
   const files = new Map()
   const keys = new Map()
   const calls = []
-  const state = { revoked: false, failPuts: 0, failFinalize: 0, limit: 0, used: 0, putBytes: 0, stream: new Set() }
+  const state = { revoked: false, failPuts: 0, failFinalize: 0, finalizeAnswers: [], finalizeWait: 0, hideFolders: 0, renewed: [], urlLife: 300_000, limit: 0, used: 0, putBytes: 0, stream: new Set() }
   const credential = createGrantCredential({ grantId: randomUUID(), mlKemPublicKey: publicKey })
   const wrapKey = await deriveGrantWrapKey(credential.secret, credential.grantId)
   const wraps = []
   const now = () => new Date().toISOString()
 
-  async function addFolder(name, parentId = null, { shared = false, inTrash = false } = {}) {
+  async function addFolder(name, parentId = null, { shared = false, inTrash = false, choose = false } = {}) {
     const id = newRowBoundId()
     const parentKeyB64 = parentId ? keys.get(parentId) : rootKeyB64
     const keyB64 = generateRandomKeyB64()
@@ -41,6 +41,7 @@ export async function programFixture({ scopes = ['read', 'organize', 'write'], f
     const envelope = await encryptNameV6({ rowId: id, name, folderKey: base64ToBytes(parentKeyB64) })
     const fk = sealFolderKey({ parentKeyB64, folderId: id, folderKeyB64: keyB64 })
     folders.set(id, { id, parentId, name: JSON.stringify(envelope), nameV7: null, fkWrapped: fk.wrapped, fkIv: fk.iv, inTrash, shared, updatedAt: now() })
+    if (choose) topIds.push(id)
     if (shared || inTrash) {
       const nameKey = await deriveNameKeyForEnvelope({ envelope, parentKey: base64ToBytes(parentKeyB64), rowId: id })
       for (const [kind, key] of [['folder', base64ToBytes(keyB64)], ['name', nameKey]]) {
@@ -49,8 +50,8 @@ export async function programFixture({ scopes = ['read', 'organize', 'write'], f
     }
     return id
   }
-  const trashId = await addFolder('Bin of this key', null, { inTrash: true })
   const topIds = []
+  const trashId = await addFolder('Bin of this key', null, { inTrash: true })
   for (const name of top) topIds.push(await addFolder(name, null, { shared: true }))
   // In the vault, outside the key.
   const privateId = await addFolder('Private')
@@ -118,7 +119,8 @@ export async function programFixture({ scopes = ['read', 'organize', 'write'], f
       })
     }
     if (req.method === 'GET' && kind === 'folders') {
-      return page([...folders.values()].filter((f) => scopeOf(f.id)).map(({ shared, ...f }) => ({ ...visible(f, f.id), isScopeRoot: shared || f.id === trashId })), 'folders')
+      const hidden = state.hideFolders > 0 ? (state.hideFolders--, [...folders.keys()].at(-1)) : null
+      return page([...folders.values()].filter((f) => scopeOf(f.id) && f.id !== hidden).map(({ shared, ...f }) => ({ ...visible(f, f.id), isScopeRoot: shared || f.id === trashId })), 'folders')
     }
     if (req.method === 'GET' && kind === 'files' && !itemId) {
       return page([...files.values()].filter((f) => f.ready && (scopeOf(f.folderId) || (scopeAll && !f.folderId)))
@@ -141,7 +143,14 @@ export async function programFixture({ scopes = ['read', 'organize', 'write'], f
     }
     if (action === 'finalize') {
       const file = files.get(itemId)
-      if (file.ready) return json(409, { code: 'conflict' })
+      await new Promise((resolve) => setTimeout(resolve, state.finalizeWait))
+      // As the server does once it has refused the bytes: the row is spent.
+      const refusal = state.finalizeAnswers.shift()
+      if (refusal) {
+        file.spent = true
+        return json(refusal, { code: 'finalize_failed' })
+      }
+      if (file.ready || file.spent) return json(409, { code: 'conflict', stored: !file.spent })
       const head = file.ciphertext.subarray(0, file.size ? 1741 + 20 + Math.min(file.size, 5 * 1024 * 1024) : 1741)
       const frame = Buffer.from([3, 3])
       const proof = Buffer.concat([frame, createHmac('sha256', Buffer.from('11'.repeat(32), 'hex')).update(frame).update(head).digest()]).toString('base64')
@@ -158,7 +167,8 @@ export async function programFixture({ scopes = ['read', 'organize', 'write'], f
       const file = files.get(itemId)
       if (!file?.ready || !(scopeOf(file.folderId) || scopeAll && !file.folderId)) return json(404, { code: 'not_found' })
       if (state.stream.has(itemId)) return res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(file.ciphertext)
-      return json(200, { url: `http://${req.headers.host}/storage/${itemId}`, expiresAt: Date.now() + 300_000 })
+      state.renewed.push(url.searchParams.get('renew'))
+      return json(200, { url: `http://${req.headers.host}/storage/${itemId}`, expiresAt: Date.now() + state.urlLife, renew: 'paid' })
     }
     if (req.method === 'DELETE' && kind === 'files') {
       if (files.get(itemId)?.ready) return json(404, { code: 'not_found' })

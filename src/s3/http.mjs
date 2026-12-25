@@ -124,16 +124,14 @@ export function createS3Handler({ vault, credentials, stateDirectory, onActivity
     }
   }
 
-  // Two vault folders can share a name; S3 sees one prefix with both contents.
   function foldersAt(root, parts) {
     let level = [root]
     for (const part of parts) level = level.flatMap((folder) => folder.folders.get(part) ?? [])
     return level
   }
-  /** Every file under one key, the newest first. S3 shows only that one. */
+  /** The file under a key, and any it replaced whose move to the Bin failed. */
   const filesAt = (root, parts) => foldersAt(root, parts.slice(0, -1))
     .flatMap((folder) => folder.files.get(parts.at(-1)) ?? []).sort((a, b) => b.mtime - a.mtime || (a.id < b.id ? 1 : -1))
-  /** All of them to the Bin, or an older one would appear in place of the newest. */
   const binAll = (files) => Promise.all(files.map(async (file) => {
     await vault.trash(file)
     await forgetDetails(file)
@@ -157,12 +155,10 @@ export function createS3Handler({ vault, credentials, stateDirectory, onActivity
     const keys = []
     const walk = (folder, path) => {
       for (const [name, [entry]] of folder.files) keys.push({ key: path + name, entry })
-      for (const [name, same] of folder.folders) {
-        for (const child of same) {
-          // Only an empty folder shows as an object of its own.
-          if (!child.files.size && !child.folders.size) keys.push({ key: path + name + '/', entry: child })
-          else walk(child, path + name + '/')
-        }
+      for (const [name, [child]] of folder.folders) {
+        // Only an empty folder shows as an object of its own.
+        if (!child.files.size && !child.folders.size) keys.push({ key: path + name + '/', entry: child })
+        else walk(child, path + name + '/')
       }
     }
     for (const folder of foldersAt(root, base)) walk(folder, prefix)
@@ -378,22 +374,24 @@ export function createS3Handler({ vault, credentials, stateDirectory, onActivity
     if (conditions(req.headers, etagOf(entry, old), entry.mtime, 'x-amz-copy-source-')) throw new S3Error(412, 'PreconditionFailed')
     const replace = req.headers['x-amz-metadata-directive']?.toUpperCase() === 'REPLACE'
     const details = { ...(replace ? detailsFrom(req.headers) : old), etag: old.etag }
-    let etag = etagOf(entry, details)
+    const result = (etag) => `<CopyObjectResult ${NS}>${tag('LastModified', iso(Date.now()))}${tag('ETag', etag)}</CopyObjectResult>`
     if (from === key) {
       if (!vault.writable) throw new S3Error(403, 'AccessDenied', 'This program key can only read.')
       if (!replace) throw new S3Error(400, 'InvalidRequest', 'The copy would change nothing.')
       // Only the metadata changes. rclone sets a modification time this way.
       await exclusive(key, () => saveDetails(entry, details))
-    } else {
-      checkSize(entry.size)
+      return send(res, 200, result(etagOf(entry, details)))
+    }
+    checkSize(entry.size)
+    await slowly(res, async () => {
       const body = await vault.open(entry, signal)
       try {
-        ;({ etag } = await write(key, entry.size ? body.read(0, entry.size - 1) : [], entry.size, details, signal))
+        const { etag } = await write(key, entry.size ? body.read(0, entry.size - 1) : [], entry.size, details, signal)
+        return result(etag)
       } finally {
         body.close()
       }
-    }
-    send(res, 200, `<CopyObjectResult ${NS}>${tag('LastModified', iso(Date.now()))}${tag('ETag', etag)}</CopyObjectResult>`)
+    })
   }
 
   async function removeKey(key) {
@@ -426,6 +424,28 @@ export function createS3Handler({ vault, credentials, stateDirectory, onActivity
     send(res, 200, `<DeleteResult ${NS}>${rows.join('')}</DeleteResult>`)
   }
 
+  // Work that can take minutes while the client hears nothing. S3 answers 200
+  // early here too, sends spaces, and puts an error in the body.
+  async function slowly(res, work) {
+    const wait = setInterval(() => {
+      if (!res.headersSent) {
+        res.writeHead(200, { 'Content-Type': 'application/xml' })
+        res.write(HEADER)
+      } else if (!res.writableNeedDrain) res.write(' ')
+    }, 10_000)
+    let answer
+    try {
+      answer = await work()
+    } catch (error) {
+      if (!res.headersSent) throw error
+      answer = errorXml(describe(error))
+    } finally {
+      clearInterval(wait)
+    }
+    if (res.headersSent) res.end(answer)
+    else send(res, 200, answer)
+  }
+
   async function complete(req, res, auth, key, upload, signal) {
     const wanted = (await readXml(req, auth, ['PartNumber', 'ETag'])).filter(({ element }) => element === 'Part')
     const parts = wanted.map(({ PartNumber, ETag }, i) => {
@@ -440,29 +460,13 @@ export function createS3Handler({ vault, credentials, stateDirectory, onActivity
     checkSize(size)
     if (upload.busy) throw new S3Error(409, 'OperationAborted', 'This upload is already being completed.')
     upload.busy = true
-    // The file is encrypted and stored now, which can take minutes. S3 also
-    // answers 200 early here and sends spaces until it knows the result.
-    const wait = setInterval(() => {
-      if (!res.headersSent) {
-        res.writeHead(200, { 'Content-Type': 'application/xml' })
-        res.write(HEADER)
-      } else if (!res.writableNeedDrain) res.write(' ')
-    }, 10_000)
-    let answer
-    try {
+    // The file is encrypted and stored now.
+    await slowly(res, async () => {
       const etag = createHash('md5').update(Buffer.concat(parts.map((part) => Buffer.from(part.etag, 'hex')))).digest('hex') + '-' + parts.length
       await write(key, () => uploads.read(parts), size, { ...upload.details, etag }, signal, req.headers)
       await uploads.drop(upload)
-      answer = `<CompleteMultipartUploadResult ${NS}>${tag('Bucket', BUCKET)}${tag('Key', key)}${tag('ETag', `"${etag}"`)}</CompleteMultipartUploadResult>`
-    } catch (error) {
-      upload.busy = false
-      if (!res.headersSent) throw error
-      answer = errorXml(describe(error))
-    } finally {
-      clearInterval(wait)
-    }
-    if (res.headersSent) res.end(answer)
-    else send(res, 200, answer)
+      return `<CompleteMultipartUploadResult ${NS}>${tag('Bucket', BUCKET)}${tag('Key', key)}${tag('ETag', `"${etag}"`)}</CompleteMultipartUploadResult>`
+    }).finally(() => { upload.busy = false })
   }
 
   const errorXml = ({ code, message }) => `<Error>${tag('Code', code)}${tag('Message', message)}</Error>`

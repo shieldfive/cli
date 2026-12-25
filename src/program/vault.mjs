@@ -53,6 +53,11 @@ function sizeOf({ size, ciphertextSize, cipherVersion }) {
   return size - HEADER_BYTES - FRAME_OVERHEAD * Math.ceil((size - HEADER_BYTES) / (chunk + FRAME_OVERHEAD))
 }
 
+export const RENAMED_FOLDER =
+  'A folder of this program key was renamed. Unlock your vault once at shieldfive.com, then try again.'
+export const MISSING_FOLDER =
+  'A folder of this program key is in the Bin or was removed. Restore it, or make a new key.'
+
 const idTime = (id, fallback) => id[14] === '7' ? Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16) : Date.parse(fallback)
 const attempt = (fn) => { try { return fn() } catch { return null } }
 
@@ -149,54 +154,102 @@ export async function createProgramVault({ credential, apiBaseUrl, signal, fetch
     else map.delete(entry.name)
   }
 
-  async function load() {
-    const [, folderRows, fileRows] = await guarded(() => Promise.all([readGrant(), api.folders(), api.files()]))
+  // A name this key cannot read, or that a program cannot use. Leaving the item
+  // out would tell a sync tool that it was deleted.
+  const standIn = (id) => `Unreadable name ${id}`
+  function split(name) {
+    const dot = name.lastIndexOf('.')
+    return dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, '']
+  }
+  /** Different items with one name stay apart: the first keeps the name. */
+  function setApart(entries) {
+    const taken = new Set(entries.map(({ name }) => name))
+    const seen = new Set()
+    for (const entry of entries) {
+      if (seen.has(entry.name)) {
+        const [stem, end] = entry.folder ? [entry.name, ''] : split(entry.name)
+        const short = `${stem} (${entry.id.slice(-6)})${end}`
+        entry.realName = entry.name
+        entry.name = taken.has(short) ? `${stem} (${entry.id})${end}` : short
+        taken.add(entry.name)
+      }
+      seen.add(entry.name)
+    }
+  }
+
+  async function load(again = false) {
+    // Files first: a file moved into a new folder meanwhile finds that folder.
+    const [, fileRows] = await guarded(() => Promise.all([readGrant(), api.files()]))
+    const folderRows = (await guarded(api.folders)).filter((row) => !row.inTrash)
     const root = newFolder({ id: null, name: '', virtual: true })
     const byId = new Map()
+    const known = new Set(folderRows.map(({ id }) => id))
     const waiting = new Map()
     let unreadable = 0
     for (const row of folderRows) {
-      if (row.inTrash) continue
-      const parent = row.isScopeRoot ? null : row.parentId
-      waiting.set(parent, [...waiting.get(parent) ?? [], row])
+      // A chosen folder inside another chosen one stays in its place.
+      const parent = row.isScopeRoot && !known.has(row.parentId) ? null : row.parentId
+      if (!waiting.has(parent)) waiting.set(parent, [])
+      waiting.get(parent).push(row)
     }
+    const lone = !grant.scopeAll && grant.scopeFolderIds.length === 1 ? grant.scopeFolderIds[0] : null
+    const nameOrStandIn = async (row, parent) => {
+      const name = parent.virtual || parent.key ? await nameOf(row, parent.key, parent.virtual) : null
+      if (validName(name)) return name
+      unreadable++
+      return standIn(row.id)
+    }
+    const oldestFirst = (a, b) => a.mtime - b.mtime || (a.id < b.id ? -1 : 1)
     let level = [root]
     while (level.length) {
-      const next = await Promise.all(level.flatMap((parent) => (waiting.get(parent.id) ?? []).map(async (row) => {
+      const groups = await Promise.all(level.map((parent) => Promise.all((waiting.get(parent.id) ?? []).map(async (row) => {
         const top = parent.virtual
-        const key = top ? wrapped('folder', row.id) : attempt(() => base64ToBytes(unwrapKeyB64({
+        const key = top ? wrapped('folder', row.id) : parent.key && attempt(() => base64ToBytes(unwrapKeyB64({
           wrappingKeyB64: parent.keyB64, wrappedKeyB64: row.fkWrapped, ivB64: row.fkIv,
         })))
-        const name = key && await nameOf(row, parent.key, top)
-        if (!key || !validName(name)) {
-          unreadable++
-          return null
-        }
-        const keyB64 = bytesToBase64(key)
+        const name = row.id === lone ? 'Folder' : await nameOrStandIn(row, parent)
+        // Its key is here and its name is not: the owner renamed it since. Under
+        // any other name a sync tool would take the real one for deleted.
+        if (top && key && name === standIn(row.id)) throw new DavError(403, RENAMED_FOLDER)
+        const keyB64 = key && bytesToBase64(key)
         return newFolder({
-          id: row.id, name, parent, row, key, keyB64, top, mtime: Date.parse(row.updatedAt),
-          refused: parent.refused || (!top && folderKeyMisplaced({ parentKeyB64: parent.keyB64, folderId: row.id, folderKeyB64: keyB64, ivB64: row.fkIv })),
+          id: row.id, name, parent, row, key, keyB64, top: row.isScopeRoot, mtime: idTime(row.id, row.updatedAt),
+          refused: parent.refused || !key || (!top && folderKeyMisplaced({ parentKeyB64: parent.keyB64, folderId: row.id, folderKeyB64: keyB64, ivB64: row.fkIv })),
         })
-      })))
-      level = next.filter(Boolean)
+      }))))
+      level = groups.flat()
+      for (const group of groups) setApart(group.sort(oldestFirst))
       for (const entry of level) {
         byId.set(entry.id, entry)
         attach(entry)
       }
     }
-    await Promise.all(fileRows.map(async (row) => {
-      if (row.inTrash) return
+    const files = await Promise.all(fileRows.filter((row) => !row.inTrash).map(async (row) => {
       const parent = row.folderId ? byId.get(row.folderId) : root
-      const name = parent && await nameOf(row, parent.key, parent.virtual)
-      if (!validName(name)) {
-        unreadable++
-        return
-      }
-      attach({ id: row.id, folder: false, name, parent, row, size: sizeOf(row), mtime: idTime(row.id, row.createdAt) })
+      if (!parent) return null
+      const name = await nameOrStandIn(row, parent)
+      return { id: row.id, folder: false, name, parent, row, size: sizeOf(row), mtime: idTime(row.id, row.createdAt) }
     }))
+    // Something changed between the two lists. An incomplete one is never shown.
+    if (files.includes(null) || byId.size !== folderRows.length) {
+      if (again) throw new DavError(503, 'The vault is changing. Try again.')
+      await delay(1000, undefined, { signal })
+      return load(true)
+    }
+    const siblings = new Map()
+    for (const file of files) {
+      if (!siblings.has(file.parent)) siblings.set(file.parent, [])
+      siblings.get(file.parent).push(file)
+    }
+    // Files: the newest keeps the name, so an overwrite cut short reads as done.
+    for (const group of siblings.values()) setApart(group.sort((a, b) => oldestFirst(b, a)))
+    for (const file of files) {
+      byId.set(file.id, file)
+      attach(file)
+    }
+    if (!grant.scopeAll && !grant.scopeFolderIds.every((id) => byId.get(id)?.key)) throw new DavError(403, MISSING_FOLDER)
     // A key for one folder starts inside that folder.
-    const only = !grant.scopeAll && grant.scopeFolderIds.length === 1 ? byId.get(grant.scopeFolderIds[0]) : null
-    return { root: only ?? root, byId, unreadable }
+    return { root: lone ? byId.get(lone) : root, byId, unreadable }
   }
 
   async function refresh() {
@@ -232,14 +285,17 @@ export async function createProgramVault({ credential, apiBaseUrl, signal, fetch
   const place = (entry) => change((target) => {
     const parent = inView(target, entry.parent)
     if (!parent) return
-    const own = entry.folder && target.byId.get(entry.id)
-    const placed = own ? Object.assign(own, { name: entry.name, parent, row: entry.row }) : { ...entry, parent }
-    if (entry.folder) target.byId.set(entry.id, placed)
+    const own = target.byId.get(entry.id)
+    if (own) detach(own)
+    const placed = own ? Object.assign(own, { name: entry.name, realName: undefined, parent, row: entry.row }) : { ...entry, parent }
+    target.byId.set(entry.id, placed)
     attach(placed)
   })
   const remove = (entry) => change((target) => {
-    const parent = inView(target, entry.parent)
-    if (parent) detach({ ...entry, parent })
+    const own = target.byId.get(entry.id)
+    if (!own) return
+    detach(own)
+    target.byId.delete(entry.id)
   })
 
   function requireWritable(...folders) {
@@ -269,6 +325,7 @@ export async function createProgramVault({ credential, apiBaseUrl, signal, fetch
   async function sealFor(entry, folder, name) {
     const sealed = await sealName(entry.id, name, folder.key)
     if (entry.folder) {
+      if (!entry.keyB64) throw new DavError(403, LOCKED_FILE)
       const fk = sealFolderKey({ parentKeyB64: folder.keyB64, folderId: entry.id, folderKeyB64: entry.keyB64 })
       return { name: sealed, fkWrapped: fk.wrapped, fkIv: fk.iv }
     }
@@ -306,8 +363,7 @@ export async function createProgramVault({ credential, apiBaseUrl, signal, fetch
         ? api.patchFolder(entry.id, { parentId: parent.id, ...fields })
         : api.patchFile(entry.id, { folderId: parent.id, ...fields }))
     }
-    remove(entry)
-    place({ ...entry, name, parent, row: { ...entry.row, pqkFkWrapped: null, ...(entry.parent.id === parent.id && entry.row), ...fields, nameV7: null } })
+    place({ ...entry, name, realName: undefined, parent, row: { ...entry.row, pqkFkWrapped: null, ...(entry.parent.id === parent.id && entry.row), ...fields, nameV7: null } })
   }
 
   let binned = []
@@ -336,7 +392,7 @@ export async function createProgramVault({ credential, apiBaseUrl, signal, fetch
     const key = wrapped('folder', grant.trashFolderId)
     if (!key) throw new DavError(403, 'This program key has no folder in your Bin.')
     const bin = { key, keyB64: bytesToBase64(key) }
-    const item = { kind: entry.folder ? 'folder' : 'file', id: entry.id, ...await sealFor(entry, bin, entry.name) }
+    const item = { kind: entry.folder ? 'folder' : 'file', id: entry.id, ...await sealFor(entry, bin, entry.realName ?? entry.name) }
     await new Promise((resolve, reject) => {
       binned.push({ item, resolve, reject })
       if (binned.length >= TRASH_BATCH) void flushBin()
@@ -453,13 +509,18 @@ export async function createProgramVault({ credential, apiBaseUrl, signal, fetch
   }
 
   const sources = new Map()
+  // Proof that a file was charged to the owner's download limit today, so that a
+  // long read is not charged again for each new address.
+  const paid = new Map()
   /** Reads ranges of a file's ciphertext. Shared by every reader of the file. */
   async function ciphertextOf(entry) {
     const cached = sources.get(entry.id)
     if (cached?.until > Date.now() + 10_000) return cached.load
     const source = { until: Infinity }
     source.load = (async () => {
-      const { url, expiresAt, body } = await guarded(() => api.download(entry.id))
+      const { url, expiresAt, renew, body } = await guarded(() => api.download(entry.id, paid.get(entry.id)))
+      if (renew) paid.set(entry.id, renew)
+      if (paid.size > 1000) paid.delete(paid.keys().next().value)
       source.until = expiresAt ?? Date.now() + 300_000
       if (body) return spooled(body, source)
       const target = new URL(url)

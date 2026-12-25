@@ -48,7 +48,7 @@ export async function serveProgram(kind, flags, { apiBaseUrl, signal, print, war
   } catch (error) {
     throw error.reason ? new Error(error.reason) : error
   }
-  if (vault.unreadable) warn(`${vault.unreadable} item${vault.unreadable === 1 ? ' has a name' : 's have names'} this key cannot open. ${vault.unreadable === 1 ? 'It is' : 'They are'} left out.`)
+  if (vault.unreadable) warn(`${vault.unreadable} item${vault.unreadable === 1 ? ' has a name' : 's have names'} that cannot be used here. Programs see "Unreadable name ..." instead.`)
   const until = `This key ${vault.writable ? 'reads and writes' : 'only reads'} and works until ${new Date(vault.expiresAt).toLocaleDateString()}.`
   if (kind === 'webdav') {
     const { serveWebDav } = await import('../webdav/http.mjs')

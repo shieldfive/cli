@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { promisify } from 'node:util'
 
 import { programFixture } from './helpers/program.mjs'
+import { s3Client } from './helpers/s3client.mjs'
 
 const run = promisify(execFile)
 const options = { skip: !process.env.SF_TEST_RCLONE, timeout: 600_000 }
@@ -115,4 +116,18 @@ test('curl signs with its own SigV4', options, async (t) => {
   await curl('-X', 'PUT', '--data-binary', 'from curl', `${s.endpoint}/shieldfive/dir/x.txt`)
   assert.equal(await curl(`${s.endpoint}/shieldfive/dir/x.txt`), 'from curl')
   assert.match(await curl(`${s.endpoint}/shieldfive?list-type=2&prefix=dir%2F`), /<Key>dir\/x\.txt<\/Key>/)
+})
+
+test('a slow copy keeps the connection alive, and reports a late failure', { timeout: 60_000 }, async (t) => {
+  const run = async (answers) => {
+    const f = await programFixture()
+    t.after(() => f.stop())
+    const s3 = s3Client(await f.s3())
+    await s3('PUT', '/shieldfive/a', { body: 'data' })
+    Object.assign(f.state, { finalizeWait: 10_500, finalizeAnswers: answers })
+    return s3('PUT', '/shieldfive/b', { headers: { 'x-amz-copy-source': '/shieldfive/a' } })
+  }
+  const [good, failed] = await Promise.all([run([]), run([400])])
+  assert.match(good.text, /^<\?xml[^>]*>\s+<CopyObjectResult/)
+  assert.match(failed.text, /^<\?xml[^>]*>\s+<Error>/)
 })
