@@ -42,7 +42,7 @@ jobs:
         run: |
           curl -fsSLo rclone.zip "https://downloads.rclone.org/v1.75.1/rclone-v1.75.1-$BUILD.zip"
           node -e 'const h=require("crypto").createHash("sha256").update(require("fs").readFileSync("rclone.zip")).digest("hex");if(h!==process.env.SHA256)throw new Error("rclone.zip: "+h)'
-          unzip -q rclone.zip
+          if command -v unzip; then unzip -q rclone.zip; else /c/Windows/System32/tar.exe -xf rclone.zip; fi
           node -e 'console.log(require("path").resolve("rclone-v1.75.1-"+process.env.BUILD))' >> "$GITHUB_PATH"
       - run: npm ci
       - run: rclone version
