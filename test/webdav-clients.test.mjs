@@ -119,8 +119,13 @@ test('sf mount opens a drive on Windows, and files go both ways', {
   assert.deepEqual((await readdir(at(''))).sort(), ['Résumé 日本語', 'renamed.txt'])
   // Past Windows' own cache: what the vault really holds.
   assert.equal(await (await f.request('/renamed.txt', 'GET')).text(), 'second, longer')
-  const stored = Buffer.from(await (await f.request('/' + encodeURIComponent('Résumé 日本語') + '/large.bin', 'GET')).arrayBuffer())
-  assert.ok(stored.equals(large))
+  const sessions = f.calls.filter((call) => call.endpoint === '/api/files/create-upload-session').map(({ payload }) => payload.sizeBytes)
+  t.diagnostic(`uploads: ${sessions}`)
+  const response = await f.request('/' + encodeURIComponent('Résumé 日本語') + '/large.bin', 'GET')
+  assert.equal(response.status, 200)
+  const stored = Buffer.from(await response.arrayBuffer())
+  assert.equal(stored.length, large.length)
+  assert.equal(stored.findIndex((byte, i) => byte !== large[i]), -1)
   assert.ok((await readFile(at('Résumé 日本語\\large.bin'))).equals(large))
   await drive.disconnect()
   connected = false
