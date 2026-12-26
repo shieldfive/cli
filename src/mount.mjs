@@ -122,7 +122,8 @@ export function run([command, args], input = '', { spawnImpl = spawn } = {}) {
     const child = spawnImpl(command, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       // Ctrl+C reaches every program in the terminal. Only sf may act on it.
-      detached: true,
+      // PowerShell does nothing when detached; its hidden console does the same job.
+      detached: process.platform !== 'win32',
       windowsHide: true,
     })
     let out = ''
