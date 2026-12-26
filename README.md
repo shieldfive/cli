@@ -318,7 +318,8 @@ sf mount
 
 On macOS the vault opens as a folder named `ShieldFive` in your home folder and
 as a drive in Finder. On Linux it opens in the file manager through GVfs (on
-Debian and Ubuntu, install `gvfs-backends`). Files are decrypted on your
+Debian and Ubuntu, install `gvfs-backends`). On Windows it gets a free drive
+letter in Explorer. Files are decrypted on your
 computer when you open them and encrypted before they leave it. Deleting a file
 moves it to the Bin. Add `--read-only` to rule out changes.
 
@@ -332,8 +333,10 @@ anyway.
   memory until you disconnect and never reach your vault, so Finder tags and
   comments are not kept.
 - A drive needs a connection. It is not a synced folder.
-- Windows refuses to send a password to a drive without HTTPS, so use the
-  rclone mount below there.
+- Windows opens files up to 50 MB from a drive like this. `sf mount` prints the
+  limit of your computer. Use the website or the app for larger files, or the
+  rclone mount below. It needs the Windows service WebClient, which some
+  companies turn off.
 
 ## WebDAV and rclone access
 

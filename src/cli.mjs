@@ -53,7 +53,7 @@ function usage() {
       '  sync <folder> [--watch]     upload new and changed files',
       '                              [--interval=<seconds>]  poll interval for --watch (default 5)',
       '  mount [--read-only]          open your vault as a drive in Finder or your file manager',
-      '                              (macOS and Linux; Ctrl+C disconnects it)',
+      '                              (Ctrl+C disconnects it)',
       '  serve webdav [--bind=<addr>] [--port=<port>] [--read-only]',
       '                              [--username=<name>] with SF_WEBDAV_PASSWORD, --password-file=<path>',
       '                              or --password (asks for it)',

@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/webdav-webclient.yml'
       - 'src/webdav/**'
+      - 'src/mount.mjs'
       - 'src/upload.mjs'
       - 'test/webdav-clients.test.mjs'
       - 'test/helpers/webdav.mjs'
@@ -21,6 +22,22 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - run: npm ci
+      - name: Open a drive with the settings Windows ships with
+        shell: powershell
+        run: |
+          $service = Get-Service WebClient -ErrorAction SilentlyContinue
+          if (-not $service) {
+            Write-Output '::notice::sf mount not tested: this image has no WebClient.'
+            exit 0
+          }
+          Write-Output "WebClient: $($service.Status), $($service.StartType)"
+          $parameters = 'HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters'
+          Write-Output "BasicAuthLevel: $((Get-ItemProperty $parameters).BasicAuthLevel)"
+          node --test test/webdav-clients.test.mjs
+          exit $LASTEXITCODE
+        env:
+          SF_TEST_WINDOWS_MOUNT: '1'
       - name: Enable WebClient on the ephemeral runner
         id: webclient
         shell: powershell
@@ -46,8 +63,6 @@ jobs:
             Start-Service WebClient
           }
           Add-Content $env:GITHUB_OUTPUT 'ready=true'
-      - if: steps.webclient.outputs.ready == 'true'
-        run: npm ci
       - if: steps.webclient.outputs.ready == 'true'
         run: node --test test/webdav-clients.test.mjs
         env:

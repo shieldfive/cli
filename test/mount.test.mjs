@@ -23,7 +23,22 @@ test('credentials reach the system tool on standard input, never as an argument'
 
 test('only a bridge on this computer, and only where the system can connect to it', () => {
   assert.throws(() => mountPlan({ ...bridge, url: 'http://192.168.1.5:80/' }, 'linux'), /on this computer/)
-  assert.throws(() => assertMountSupported('win32'), /rclone mount/)
+  assert.throws(() => assertMountSupported('aix'), /macOS, Windows and Linux/)
+})
+
+test('on Windows the drive is the letter Windows chose, and the password stays out of the arguments', async () => {
+  const calls = []
+  const runImpl = async (command, input) => { calls.push({ command, input }); return 'Y:\r\n50000000\r\n' }
+  const drive = await connectDrive(bridge, { platform: 'win32', runImpl })
+  assert.equal(drive.place, 'Y:')
+  assert.match(drive.note, /up to 50 MB/)
+  assert.deepEqual(JSON.parse(calls[0].input), { target: '\\\\127.0.0.1@8765\\DavWWWRoot', username: 'sf-user', password: bridge.password })
+  assert.ok(!calls[0].command.flat().join(' ').includes(bridge.username))
+  await drive.disconnect()
+  await drive.disconnect(true)
+  assert.match(calls[1].command[1].at(-1), /RemoveNetworkDrive\('Y:', \$false, \$false\)/)
+  assert.match(calls[2].command[1].at(-1), /RemoveNetworkDrive\('Y:', \$true, \$false\)/)
+  await assert.rejects(connectDrive(bridge, { platform: 'win32', runImpl: async () => '' }), /which drive/)
 })
 
 test('waits for both lines of the bridge, and reads its credentials file', async () => {
