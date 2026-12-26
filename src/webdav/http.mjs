@@ -1,32 +1,18 @@
 import { once } from 'node:events'
-import { execFile } from 'node:child_process'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 import { resumableUploads } from './resume.mjs'
 import { createLocks, ifConditions, lockScope, supportedLocks } from './locks.mjs'
 import { emptyProperty, propertyKey, propertyStore, propertyUpdates, readXml, xml } from './properties.mjs'
 
 import { DavError, spoolBody } from './content.mjs'
-import { isLoopbackAddress, webDavOptions } from './options.mjs'
+import { isLoopbackAddress, protectCredentialDirectory, webDavOptions } from './options.mjs'
 import { createVault, validName } from './vault.mjs'
 import { digestAuth } from './digest.mjs'
 import { withSessionFiles } from './sessionFiles.mjs'
-
-const run = promisify(execFile)
-
-async function protectCredentialDirectory(directory) {
-  // Node's mode bits do not set a private ACL on Windows.
-  if (process.platform !== 'win32') return
-  const options = { windowsHide: true, timeout: 10_000 }
-  const { stdout } = await run('whoami.exe', ['/user', '/fo', 'csv', '/nh'], options)
-  const sid = /"(S-1-\d+(?:-\d+)+)"/.exec(stdout)?.[1]
-  if (!sid) throw new Error('Could not identify the Windows user for the WebDAV credential file.')
-  await run('icacls.exe', [directory, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`], options)
-}
 
 const MAX_PUT = 10 * 1024 ** 3
 const MAX_REQUESTS = 32

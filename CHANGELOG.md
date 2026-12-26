@@ -5,7 +5,14 @@ All notable changes to `@shieldfive/cli` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.9.0 - 2026-12-26
+
+### Added
+
+- `sf serve s3` lets programs that speak S3 (rclone, backup tools) read and write your vault. It runs on your computer,
+  encrypts there, and opens only the folders of a program key that you make, limit and revoke in ShieldFive under
+  Settings > Program access. No sign-in or vault password is needed on that computer. See [docs/s3.md](docs/s3.md).
+- `sf serve webdav --key-file=<path>` runs the WebDAV bridge on a program key instead of your sign-in.
 
 ## 0.8.0 - 2026-12-25
 

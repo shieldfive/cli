@@ -1,0 +1,51 @@
+name: S3 programs
+# Real rclone against `sf serve s3` on every system the docs name.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/programs.yml'
+      - 'package-lock.json'
+      - 'src/program/**'
+      - 'src/s3/**'
+      - 'src/webdav/**'
+      - 'test/helpers/**'
+      - 'test/program-*.test.mjs'
+      - 'test/s3*.test.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  rclone:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, build: linux-amd64, sha256: 982b5aa772841168f8e380f139e9e787b2a105403e32b94da8676a0e1c0a13ab }
+          - { os: windows-latest, build: windows-amd64, sha256: 200eb602c126d82aa38b51e0f6b9ae837473ff99b51278d3f6f837574c494d6e }
+          - { os: macos-latest, build: osx-arm64, sha256: c61d7a371c62bcbbe882c3423aa4b8bf63485c248dd0f692997b8f0c3f6d0c6f }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install rclone 1.75.1
+        env:
+          BUILD: ${{ matrix.build }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          curl -fsSLo rclone.zip "https://downloads.rclone.org/v1.75.1/rclone-v1.75.1-$BUILD.zip"
+          node -e 'const h=require("crypto").createHash("sha256").update(require("fs").readFileSync("rclone.zip")).digest("hex");if(h!==process.env.SHA256)throw new Error("rclone.zip: "+h)'
+          if command -v unzip; then unzip -q rclone.zip; else /c/Windows/System32/tar.exe -xf rclone.zip; fi
+          node -e 'console.log(require("path").resolve("rclone-v1.75.1-"+process.env.BUILD))' >> "$GITHUB_PATH"
+      - run: npm ci
+      - run: rclone version
+      - run: node --test --test-concurrency=2 test/s3-clients.test.mjs test/s3.test.mjs test/s3-recovery.test.mjs test/s3-sigv4.test.mjs test/program-webdav.test.mjs test/program-command.test.mjs
+        env:
+          SF_TEST_RCLONE: '1'
