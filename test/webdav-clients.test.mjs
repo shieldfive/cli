@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { subscribe } from 'node:diagnostics_channel'
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -103,18 +102,6 @@ test('sf mount opens a drive on Windows, and files go both ways', {
 }, async (t) => {
   const f = await fixture({ mount: true })
   t.after(() => f.stop())
-  const started = Date.now()
-  const trace = []
-  subscribe('http.server.request.start', ({ request: q }) => {
-    if (q.headers['user-agent']?.startsWith('Microsoft-WebDAV')) {
-      trace.push(`${Date.now() - started} > ${q.method} ${q.url} ${q.headers['content-length'] ?? q.headers['transfer-encoding'] ?? ''} ${q.headers.authorization?.slice(0, 6) ?? 'no-auth'} ${q.headers.expect ?? ''}`)
-      q.on('aborted', () => trace.push(`${Date.now() - started} aborted ${q.method} ${q.url}`))
-    }
-  })
-  subscribe('http.server.response.finish', ({ request: q, response }) => {
-    if (q.headers['user-agent']?.startsWith('Microsoft-WebDAV')) trace.push(`${Date.now() - started} < ${q.method} ${q.url} ${response.statusCode}`)
-  })
-  t.after(() => t.diagnostic(trace.join('\n')))
   const drive = await connectDrive(f)
   let connected = true
   t.after(async () => { if (connected) await drive.disconnect(true) })
@@ -122,10 +109,8 @@ test('sf mount opens a drive on Windows, and files go both ways', {
   assert.match(drive.place, /^[D-Z]:$/)
   const at = (name) => `${drive.place}\\${name}`
   const large = randomBytes(12 * 1024 * 1024)
-  trace.push(`${Date.now() - started} connected`)
   await mkdir(at('Résumé 日本語'))
   await writeFile(at('Résumé 日本語\\large.bin'), large)
-  trace.push(`${Date.now() - started} large file closed`)
   await writeFile(at('note.txt'), 'first')
   await writeFile(at('note.txt'), 'second, longer')
   await rename(at('note.txt'), at('renamed.txt'))
