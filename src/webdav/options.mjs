@@ -1,4 +1,18 @@
+import { execFile } from 'node:child_process'
 import { isIP } from 'node:net'
+import { promisify } from 'node:util'
+
+const run = promisify(execFile)
+
+export async function protectCredentialDirectory(directory) {
+  // Node's mode bits do not set a private ACL on Windows.
+  if (process.platform !== 'win32') return
+  const options = { windowsHide: true, timeout: 10_000 }
+  const { stdout } = await run('whoami.exe', ['/user', '/fo', 'csv', '/nh'], options)
+  const sid = /"(S-1-\d+(?:-\d+)+)"/.exec(stdout)?.[1]
+  if (!sid) throw new Error('Could not identify the Windows user for the credential file.')
+  await run('icacls.exe', [directory, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`], options)
+}
 
 export function isLoopbackAddress(address) {
   return address === '::1' || address?.startsWith('127.')

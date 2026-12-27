@@ -230,7 +230,7 @@ export async function vaultMlKemPublicKey(rootKey) {
   return pk
 }
 
-function toReadableStream(iterable) {
+export function toReadableStream(iterable) {
   const it = iterable[Symbol.asyncIterator]()
   return new ReadableStream({
     async pull(controller) {

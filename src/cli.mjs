@@ -57,6 +57,10 @@ function usage() {
       '  serve webdav [--bind=<addr>] [--port=<port>] [--read-only]',
       '                              [--username=<name>] with SF_WEBDAV_PASSWORD, --password-file=<path>',
       '                              or --password (asks for it)',
+      '  serve s3 --key-file=<path>  let S3 programs (rclone, backup tools) use the folders of',
+      '                              one program key [--port=<port>] [--bind=<addr>] [--read-only]',
+      '                              Make the key in ShieldFive: Settings > Program access.',
+      '                              serve webdav takes --key-file too',
       '  verify <file>...            report whether each file is safely in your vault',
       '  encrypt <folder>            encrypt each file locally, upload nothing',
       '  inspect <folder>            count a migration source recursively; upload nothing',
@@ -954,6 +958,26 @@ async function webDavPassword(flags) {
   return flags.password
 }
 
+async function cmdServeProgram(kind, flags) {
+  const { serveProgram } = await import('./program/command.mjs')
+  const controller = new AbortController()
+  const stop = () => controller.abort()
+  const signals = ['SIGINT', 'SIGTERM', ...(process.platform === 'win32' ? [] : ['SIGHUP'])]
+  for (const signal of signals) process.on(signal, stop)
+  try {
+    const password = kind === 'webdav' ? await webDavPassword(flags) : undefined
+    const username = kind === 'webdav' ? flags.username ?? process.env.SF_WEBDAV_USERNAME : undefined
+    await serveProgram(kind, { ...flags, ...(password !== undefined && { password }), ...(username !== undefined && { username }) }, {
+      apiBaseUrl: backendConfig().apiBaseUrl, signal: controller.signal,
+      print: (text) => stdout(`${text}\n`), warn: (text) => process.stderr.write(`${text}\n`),
+    })
+  } catch (error) {
+    if (!controller.signal.aborted) throw error
+  } finally {
+    for (const signal of signals) process.off(signal, stop)
+  }
+}
+
 async function cmdMount(flags) {
   assertMountSupported()
   if (Object.keys(flags).some((name) => !['read-only', 'allow-legacy-login'].includes(name))) {
@@ -1142,8 +1166,10 @@ async function main() {
       intervalMs: Math.round(intervalSec * 1000),
     }, flags)
   } else if (cmd === 'serve') {
-    if (folder !== 'webdav' || positionals.length !== 1) throw new Error('Usage: sf serve webdav [--bind=<addr>] [--port=<port>] [--read-only]')
-    await cmdWebDav(flags)
+    if (!['webdav', 's3'].includes(folder) || positionals.length !== 1) throw new Error('Usage: sf serve webdav|s3 [--key-file=<path>] [--bind=<addr>] [--port=<port>] [--read-only]')
+    // S3 always runs on a program key; WebDAV runs on one when it is given.
+    if (folder === 's3' || flags['key-file'] !== undefined) await cmdServeProgram(folder, flags)
+    else await cmdWebDav(flags)
   } else if (cmd === 'mount') {
     if (positionals.length) throw new Error('Usage: sf mount [--read-only]')
     await cmdMount(flags)

@@ -109,7 +109,7 @@ const FRAME_OVERHEAD = 20 // four-byte frame length plus 16-byte AEAD tag
 const MAX_CIPHER_CHUNK = 16 * 1024 * 1024
 const HEADER_PROBE = 1741
 
-export async function openBody({ readRange, cacheVerifiedRange = () => {}, cipherSize, size, id, key, getSecret }) {
+export async function openBody({ readRange, cacheVerifiedRange = () => {}, cipherSize, size, id, key, getSecret, combined = false }) {
   const header = await readRange(0, Math.min(cipherSize, HEADER_PROBE) - 1)
   const parsed = parseHeader(header)
   const { suite, fileId, chunkSize, totalChunks, plaintextSize, headerLength, suitePayload } = parsed
@@ -119,7 +119,8 @@ export async function openBody({ readRange, cacheVerifiedRange = () => {}, ciphe
     cipherSize !== headerLength + size + FRAME_OVERHEAD * totalChunks) throw new DavError(502)
   if (id?.[14] === '7' && !Buffer.from(fileId).equals(uuidToBytes(id))) throw new DavError(502)
 
-  const macKey = suite === 3
+  // `combined`: the caller already holds the key both halves produce.
+  const macKey = suite === 3 && !combined
     ? (await decapsulateFromHeader({ suitePayload, recipientSecretKey: await getSecret(), envelopeKey: key, fileId })).combinedKey
     : key
   let context

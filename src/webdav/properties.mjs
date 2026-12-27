@@ -124,5 +124,6 @@ export function propertyStore(rootKey, directory = join(shieldfiveHome(), 'webda
     const empty = new Map()
     return (entry) => known.size && known.has(filename(entry)) ? get(entry) : empty
   }
-  return { get, set, snapshot }
+  const remove = (entry) => rm(location(entry), { force: true })
+  return { get, set, remove, snapshot }
 }
