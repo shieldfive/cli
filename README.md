@@ -337,6 +337,9 @@ anyway.
   limit of your computer. Use the website or the app for larger files, or the
   rclone mount below. It needs the Windows service WebClient, which some
   companies turn off.
+- Windows Explorer does not notice changes made elsewhere: press F5 to refresh.
+  It asks whether to delete a file permanently, but the file goes to the Bin of
+  your vault. The free space it shows is that of your own disk.
 
 ## WebDAV and rclone access
 

@@ -38,6 +38,9 @@ test('on Windows the drive is the letter Windows chose, and the password stays o
   await drive.disconnect(true)
   assert.match(calls[1].command[1].at(-1), /RemoveNetworkDrive\('Y:', \$false, \$false\)/)
   assert.match(calls[2].command[1].at(-1), /RemoveNetworkDrive\('Y:', \$true, \$false\)/)
+  // Explorer shows the name ShieldFive, and the name leaves the registry with the drive.
+  assert.match(calls[0].command[1].at(-1), /NameSpace\("\$\(\$letter\):\\"\)\.Self\.Name = 'ShieldFive'/)
+  assert.match(calls[1].command[1].at(-1), /MountPoints2\\' \+ \$root\.Replace\('\\', '#'\)/)
   await assert.rejects(connectDrive(bridge, { platform: 'win32', runImpl: async () => '' }), /which drive/)
 })
 

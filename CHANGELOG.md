@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `sf mount` works on Windows. Your vault opens in Explorer under a free drive letter. Windows opens files up to 50 MB
+- `sf mount` works on Windows. Your vault opens in Explorer as `ShieldFive` under a free drive letter. Windows opens files up to 50 MB
   from such a drive unless its limit was raised, and `sf mount` says what the limit is.
 
 ## 0.8.0 - 2026-12-25

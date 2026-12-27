@@ -54,13 +54,21 @@ $letter = [char[]](90..68) | ForEach-Object { [string]$_ } |
   Where-Object { $used -notcontains $_ -and -not (Test-Path "HKCU:\\Network\\$_") } | Select-Object -First 1
 if (-not $letter) { throw 'No drive letter is free.' }
 (New-Object -ComObject WScript.Network).MapNetworkDrive("$($letter):", $bridge.target, $false, $bridge.username, $bridge.password)
+# The name Explorer shows. Without it: "DavWWWRoot (\\\\127.0.0.1@49152)".
+try { (New-Object -ComObject Shell.Application).NameSpace("$($letter):\\").Self.Name = 'ShieldFive' } catch { }
 $limit = (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WebClient\\Parameters' -ErrorAction SilentlyContinue).FileSizeLimitInBytes
 if ($null -eq $limit) { $limit = 50000000 }
 "$($letter):"
 [uint32]('0x{0:X8}' -f $limit)`)
 
-const unmapDrive = (letter, force) => powershell(
-  `(New-Object -ComObject WScript.Network).RemoveNetworkDrive('${letter}', ${force ? '$true' : '$false'}, $false)`)
+// Windows keeps the drive's name in the registry, once for every address, so it goes with the drive.
+const unmapDrive = (letter, force) => powershell(`
+$root = (Get-PSDrive '${letter[0]}' -ErrorAction SilentlyContinue).DisplayRoot
+(New-Object -ComObject WScript.Network).RemoveNetworkDrive('${letter}', ${force ? '$true' : '$false'}, $false)
+if ($root -like '\\\\127.0.0.1@*') {
+  $name = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2\\' + $root.Replace('\\', '#')
+  Remove-Item -LiteralPath $name -Recurse -ErrorAction SilentlyContinue
+}`)
 
 /** Windows picks the drive letter, so the rest of the plan follows from what it printed. */
 function openedOnWindows(out) {
