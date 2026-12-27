@@ -5,6 +5,13 @@ All notable changes to `@shieldfive/cli` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.10.0 - 2026-12-27
+
+### Added
+
+- `sf mount` works on Windows. Your vault opens in Explorer as `ShieldFive` under a free drive letter.
+  Windows opens files up to 50 MB from such a drive unless its limit was raised, and `sf mount` says what the limit is.
+
 ## 0.9.0 - 2026-12-27
 
 ### Added

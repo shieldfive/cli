@@ -1,4 +1,4 @@
-// sf mount: open the vault as a drive in Finder or the Linux file manager.
+// sf mount: open the vault as a drive in Finder, Windows Explorer or the Linux file manager.
 //
 // The WebDAV bridge does the work (webdav/http.mjs): it decrypts here and
 // listens on this computer only. This module asks the system to connect to it
@@ -10,13 +10,10 @@ import { mkdir, readFile, rmdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-const NO_WINDOWS =
-  'sf mount works on macOS and Linux. Windows refuses to send a password to a drive without HTTPS. ' +
-  'Use sf serve webdav with rclone mount instead: https://github.com/shieldfive/cli#webdav-and-rclone-access'
+import { showName } from './terminalText.mjs'
 
 export function assertMountSupported(platform = process.platform) {
-  if (platform === 'win32') throw new Error(NO_WINDOWS)
-  if (platform !== 'darwin' && platform !== 'linux') throw new Error('sf mount works on macOS and Linux.')
+  if (!['darwin', 'linux', 'win32'].includes(platform)) throw new Error('sf mount works on macOS, Windows and Linux.')
 }
 
 const tclString = (text) => `"${text.replace(/[\\"$[\]{}]/g, '\\$&')}"`
@@ -36,6 +33,55 @@ catch wait result
 if {[lindex $result 3] != 0} failed
 `
 
+// Windows has its own WebDAV client, the WebClient service. It does not send a
+// Basic password without HTTPS, but it answers the bridge's Digest challenge.
+const powershell = (script) => ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try {
+${script}
+} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`]]
+
+// Prints the drive letter, then the largest file in bytes Windows opens over WebDAV.
+const mapDrive = powershell(`
+$bridge = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$service = Get-Service WebClient -ErrorAction SilentlyContinue
+if (-not $service -or $service.StartType -eq 'Disabled') {
+  throw 'The Windows service WebClient is missing or turned off. Turn it on, or use sf serve webdav with rclone mount.'
+}
+$used = (Get-PSDrive -PSProvider FileSystem).Name
+$letter = [char[]](90..68) | ForEach-Object { [string]$_ } |
+  Where-Object { $used -notcontains $_ -and -not (Test-Path "HKCU:\\Network\\$_") } | Select-Object -First 1
+if (-not $letter) { throw 'No drive letter is free.' }
+(New-Object -ComObject WScript.Network).MapNetworkDrive("$($letter):", $bridge.target, $false, $bridge.username, $bridge.password)
+# The name Explorer shows. Without it: "DavWWWRoot (\\\\127.0.0.1@49152)".
+try { (New-Object -ComObject Shell.Application).NameSpace("$($letter):\\").Self.Name = 'ShieldFive' } catch { }
+$limit = (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WebClient\\Parameters' -ErrorAction SilentlyContinue).FileSizeLimitInBytes
+if ($null -eq $limit) { $limit = 50000000 }
+"$($letter):"
+[uint32]('0x{0:X8}' -f $limit)`)
+
+// Windows keeps the drive's name in the registry, once for every address, so it goes with the drive.
+const unmapDrive = (letter, force) => powershell(`
+$root = (Get-PSDrive '${letter[0]}' -ErrorAction SilentlyContinue).DisplayRoot
+(New-Object -ComObject WScript.Network).RemoveNetworkDrive('${letter}', ${force ? '$true' : '$false'}, $false)
+if ($root -like '\\\\127.0.0.1@*') {
+  $name = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2\\' + $root.Replace('\\', '#')
+  Remove-Item -LiteralPath $name -Recurse -ErrorAction SilentlyContinue
+}`)
+
+/** Windows picks the drive letter, so the rest of the plan follows from what it printed. */
+function openedOnWindows(out) {
+  const [, letter, limit] = /^([D-Z]:)\s+(\d+)\s*$/.exec(out) ?? []
+  if (!letter) throw new Error('Windows did not say which drive it opened.')
+  return {
+    place: letter,
+    note: `Windows opens files up to ${Math.floor(limit / 1e6)} MB from this drive. Use the website or the app for larger ones.`,
+    disconnect: unmapDrive(letter, false),
+    force: unmapDrive(letter, true),
+  }
+}
+
 /** What to run to connect and to disconnect, and what to type into it. */
 export function mountPlan({ url, username, password }, platform = process.platform, place) {
   assertMountSupported(platform)
@@ -51,6 +97,10 @@ export function mountPlan({ url, username, password }, platform = process.platfo
       disconnect: ['/sbin/umount', [place]],
       force: ['/sbin/umount', ['-f', place]],
     }
+  }
+  if (platform === 'win32') {
+    const target = `\\\\${address.hostname}@${address.port}\\DavWWWRoot`
+    return { connect: mapDrive, input: JSON.stringify({ target, username, password }), opened: openedOnWindows }
   }
   const dav = `dav://${encodeURIComponent(username)}@${address.host}/`
   return {
@@ -82,7 +132,9 @@ export function run([command, args], input = '', { spawnImpl = spawn } = {}) {
     const child = spawnImpl(command, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       // Ctrl+C reaches every program in the terminal. Only sf may act on it.
-      detached: true,
+      // PowerShell does nothing when detached; its hidden console does the same job.
+      detached: process.platform !== 'win32',
+      windowsHide: true,
     })
     let out = ''
     let err = ''
@@ -119,15 +171,17 @@ export async function readBridgeLines(lines, read = readFile) {
 export async function connectDrive(bridge, { platform = process.platform, runImpl = run, home } = {}) {
   const folder = platform === 'darwin' ? await makePlace(home) : null
   const removeFolder = () => folder ? rmdir(folder).catch(() => {}) : undefined
-  const plan = mountPlan(bridge, platform, folder)
+  let plan = mountPlan(bridge, platform, folder)
   try {
-    await runImpl(plan.connect, plan.input)
+    const out = await runImpl(plan.connect, plan.input)
+    if (plan.opened) plan = plan.opened(out)
   } catch (error) {
     await removeFolder()
     throw error
   }
   return {
     place: plan.place,
+    note: plan.note,
     async disconnect(force = false) {
       await runImpl(force ? plan.force : plan.disconnect)
       await removeFolder()
@@ -150,12 +204,13 @@ export function driveSession({ endBridge, print, warn, connect = connectDrive, r
   let asked = 0
   return {
     line(text) {
+      if (text.startsWith('Not saved: ')) return warn(showName(text))
       lines += `${text}\n`
       // The two lines may come separately.
       if (connecting || !bridgeLines(lines)) return
       connecting = readBridgeLines(lines, read).then(async (bridge) => {
         drive = await connect(bridge)
-        if (!stopping) print(`Your vault is open at ${drive.place}\n${HOW_TO_STOP}`)
+        if (!stopping) print([`Your vault is open at ${drive.place}`, drive.note, HOW_TO_STOP].filter(Boolean).join('\n'))
       }).catch((error) => {
         warn(`Could not open the drive: ${error.message}`)
         this.failed = true

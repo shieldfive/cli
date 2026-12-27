@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/webdav-webclient.yml'
       - 'src/webdav/**'
+      - 'src/mount.mjs'
       - 'src/upload.mjs'
       - 'test/webdav-clients.test.mjs'
       - 'test/helpers/webdav.mjs'
@@ -21,6 +22,56 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - run: npm ci
+      # First, while the service is still stopped: a normal user cannot start it by hand.
+      - name: Open a drive as a normal Windows user
+        shell: powershell
+        run: |
+          $service = Get-Service WebClient -ErrorAction SilentlyContinue
+          if (-not $service) {
+            Write-Output '::notice::sf mount not tested: this image has no WebClient.'
+            exit 0
+          }
+          Write-Output "WebClient before: $($service.Status)"
+          Add-Type -AssemblyName System.Web
+          $password = ConvertTo-SecureString ([System.Web.Security.Membership]::GeneratePassword(24, 6) + 'aA1!') -AsPlainText -Force
+          New-LocalUser sfnormal -Password $password | Out-Null
+          Add-LocalGroupMember -Group Users -Member sfnormal -ErrorAction SilentlyContinue
+          $folder = New-Item -ItemType Directory C:\sfnormal
+          icacls $folder /grant 'sfnormal:(OI)(CI)M' | Out-Null
+          icacls $env:GITHUB_WORKSPACE /grant 'sfnormal:(OI)(CI)RX' /T /Q | Out-Null
+          $node = (Get-Command node).Source
+          @"
+          @echo off
+          set SF_TEST_WINDOWS_MOUNT=1
+          set TEMP=C:\sfnormal
+          set TMP=C:\sfnormal
+          cd /d "$env:GITHUB_WORKSPACE"
+          whoami /groups | find "S-1-5-32-544" && echo ADMIN
+          "$node" --test test/webdav-clients.test.mjs
+          exit /b %ERRORLEVEL%
+          "@ | Set-Content C:\sfnormal\test.cmd -Encoding ascii
+          $credential = New-Object PSCredential 'sfnormal', $password
+          $run = Start-Process cmd.exe '/c C:\sfnormal\test.cmd > C:\sfnormal\out.txt 2>&1' -Credential $credential -WorkingDirectory C:\sfnormal -PassThru -Wait
+          Get-Content C:\sfnormal\out.txt -Encoding utf8
+          Write-Output "WebClient after: $((Get-Service WebClient).Status), exit $($run.ExitCode)"
+          if (Select-String -Path C:\sfnormal\out.txt -Pattern '^ADMIN' -Quiet) { throw 'The user was an administrator.' }
+          exit $run.ExitCode
+      - name: Open a drive with the settings Windows ships with
+        shell: powershell
+        run: |
+          $service = Get-Service WebClient -ErrorAction SilentlyContinue
+          if (-not $service) {
+            Write-Output '::notice::sf mount not tested: this image has no WebClient.'
+            exit 0
+          }
+          Write-Output "WebClient: $($service.Status), $($service.StartType)"
+          $parameters = 'HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters'
+          Write-Output "BasicAuthLevel: $((Get-ItemProperty $parameters).BasicAuthLevel)"
+          node --test test/webdav-clients.test.mjs
+          exit $LASTEXITCODE
+        env:
+          SF_TEST_WINDOWS_MOUNT: '1'
       - name: Enable WebClient on the ephemeral runner
         id: webclient
         shell: powershell
@@ -46,8 +97,6 @@ jobs:
             Start-Service WebClient
           }
           Add-Content $env:GITHUB_OUTPUT 'ready=true'
-      - if: steps.webclient.outputs.ready == 'true'
-        run: npm ci
       - if: steps.webclient.outputs.ready == 'true'
         run: node --test test/webdav-clients.test.mjs
         env:

@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 
+import { connectDrive } from '../src/mount.mjs'
 import { fixture } from './helpers/webdav.mjs'
 
 const run = promisify(execFile)
@@ -92,6 +93,43 @@ test('litmus WebDAV suites', {
     throw new Error([error.stdout, error.stderr].filter(Boolean).join('\n').replaceAll(f.password, '[redacted]'))
   })
   t.diagnostic(stdout + stderr)
+})
+
+// Runs with the settings Windows ships with: no Basic password without HTTPS.
+test('sf mount opens a drive on Windows, and files go both ways', {
+  skip: process.platform !== 'win32' || !process.env.SF_TEST_WINDOWS_MOUNT,
+  timeout: 240_000,
+}, async (t) => {
+  const f = await fixture({ mount: true })
+  t.after(() => f.stop())
+  const drive = await connectDrive(f)
+  let connected = true
+  t.after(async () => { if (connected) await drive.disconnect(true) })
+  t.diagnostic(`${drive.place} ${drive.note}`)
+  assert.match(drive.place, /^[D-Z]:$/)
+  const at = (name) => `${drive.place}\\${name}`
+  const large = randomBytes(45 * 1024 * 1024) // Windows stops at 50 MB
+  await mkdir(at('Résumé 日本語'))
+  await writeFile(at('Résumé 日本語\\large.bin'), large)
+  await writeFile(at('note.txt'), 'first')
+  await writeFile(at('note.txt'), 'second, longer')
+  await rename(at('note.txt'), at('renamed.txt'))
+  await writeFile(at('gone.txt'), 'x')
+  await rm(at('gone.txt'))
+  assert.deepEqual((await readdir(at(''))).sort(), ['Résumé 日本語', 'renamed.txt'])
+  // Past Windows' own cache: what the vault really holds.
+  assert.equal(await (await f.request('/renamed.txt', 'GET')).text(), 'second, longer')
+  const sessions = f.calls.filter((call) => call.endpoint === '/api/files/create-upload-session').map(({ payload }) => payload.sizeBytes)
+  t.diagnostic(`uploads: ${sessions}`)
+  const response = await f.request('/' + encodeURIComponent('Résumé 日本語') + '/large.bin', 'GET')
+  assert.equal(response.status, 200)
+  const stored = Buffer.from(await response.arrayBuffer())
+  assert.equal(stored.length, large.length)
+  assert.equal(stored.findIndex((byte, i) => byte !== large[i]), -1)
+  assert.ok((await readFile(at('Résumé 日本語\\large.bin'))).equals(large))
+  await drive.disconnect()
+  connected = false
+  await assert.rejects(readdir(at('')))
 })
 
 test('Windows WebClient maps, writes, reads, and removes a native DAV drive', {

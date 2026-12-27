@@ -471,6 +471,7 @@ export function createAgent({
             apiBaseUrl: config.apiBaseUrl, accessToken, rootKey: key,
             ...req.args, signal: AbortSignal.any([signal, controller.signal]),
             onActivity: touch,
+            onNotSaved: (text) => progress?.(text),
             onReady: (ready) => {
               touch()
               progress?.(webDavReady(ready))
