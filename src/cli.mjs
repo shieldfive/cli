@@ -1065,6 +1065,7 @@ async function cmdWebDav(flags, { mount = false } = {}) {
         ...options, signal: controller.signal,
         onReady: (ready) => report(webDavReady(ready)),
         onNotSaved: report,
+        onFailure: report,
       })
     } finally {
       session.rootKey.fill(0)

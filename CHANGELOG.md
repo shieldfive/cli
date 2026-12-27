@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WebDAV retries transient failures with 503 and Retry-After, and reports private, rate-limited failure reasons in the terminal and Docker logs.
+
 - Sign-in goes through `api.shieldfive.com`, because Bitdefender warns about the earlier address. Saved
   sessions keep working. If a firewall only allows named addresses, allow `api.shieldfive.com`.
 

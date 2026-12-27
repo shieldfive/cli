@@ -477,6 +477,7 @@ export function createAgent({
             ...req.args, signal: AbortSignal.any([signal, controller.signal]),
             onActivity: touch,
             onNotSaved: (text) => progress?.(text),
+            onFailure: (text) => progress?.(text),
             onReady: (ready) => {
               touch()
               progress?.(webDavReady(ready))
