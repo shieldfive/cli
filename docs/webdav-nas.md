@@ -128,8 +128,8 @@ and password back for one start. To sign the NAS out from anywhere, use
 
 The steps follow Synology's own description of
 [Project](https://kb.synology.com/en-global/DSM/help/ContainerManager/docker_project).
-We tested the image and this Compose file, but not on a Synology device, and
-not with Hyper Backup.
+We tested the image and this Compose file, but not on a Synology device. For
+backup programs, read [Backing up a whole NAS](#backing-up-a-whole-nas) first.
 
 ## TrueNAS SCALE
 
@@ -216,3 +216,31 @@ To use an interactive first sign-in instead, leave the sign-in variables
 unset and run `docker compose run --rm webdav login --remember` before
 starting the service. Compose applies the same `PUID`, `PGID`, home and
 session mount to both commands.
+
+## Backing up a whole NAS
+
+**Tested:** version 0.11.0 with Duplicati in Docker, on our test site: three
+backups, removing old versions, a check of every backup file, restoring two
+versions, carrying on after a backup was cut off, and a restart without the
+password in the file. We have not tested Synology Hyper Backup, because it only
+runs on a Synology device. Start with one small folder and restore it before you
+rely on it.
+
+Know this before you start:
+
+- **Old versions keep using space.** When your backup program removes an old
+  version, its files go to the Bin and still count towards your storage. The
+  Bin is not emptied automatically, so empty it on shieldfive.com from time to
+  time, and leave some of your storage free.
+- **Downloads are limited.** New Lifetime plans include 250 GB of downloads per
+  30 days, and every account can download up to 50 GB a day. Turn off integrity
+  checks that read the whole backup, or keep them small.
+- **Write to us before a large restore:** hi@shieldfive.com. Without our help,
+  restoring several TB would take many months. We can raise your limit, to at
+  most 500 GB a day: 5 TB then takes about 10 days, if your line is fast enough.
+- **The first backup takes time.** 5 TB needs about 12 days at 40 Mbit/s of
+  upload, and about 5 days at 100 Mbit/s.
+- **Size limits.** A single file can be up to 10 GB when you sign in with your
+  account, and 5 GB with a program key. A vault can hold 100,000 folders.
+- **Program keys expire** after at most one year. Make a new one before then, or
+  backups stop.
