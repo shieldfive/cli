@@ -108,7 +108,7 @@ test('sf mount opens a drive on Windows, and files go both ways', {
   t.diagnostic(`${drive.place} ${drive.note}`)
   assert.match(drive.place, /^[D-Z]:$/)
   const at = (name) => `${drive.place}\\${name}`
-  const large = randomBytes(12 * 1024 * 1024)
+  const large = randomBytes(45 * 1024 * 1024) // Windows stops at 50 MB
   await mkdir(at('Résumé 日本語'))
   await writeFile(at('Résumé 日本語\\large.bin'), large)
   await writeFile(at('note.txt'), 'first')
