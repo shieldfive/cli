@@ -341,7 +341,8 @@ anyway.
 - Windows Explorer does not notice changes made elsewhere: press F5 to refresh.
   It asks whether to delete a file permanently, but the file goes to the Bin of
   your vault. The free space it shows is that of your own disk.
-- `sf quota` shows how much of your plan is used, and so does `rclone about`.
+- `sf quota` shows how much of your plan is used, and so do `rclone about` and
+  the Linux file manager.
   macOS shows no free space for the drive.
 
 ## Program keys and S3 access
