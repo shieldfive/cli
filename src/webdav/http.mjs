@@ -163,7 +163,7 @@ function selectRange(req, entry) {
   return { start, end }
 }
 
-function makeHandler({ vault, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, deadProperties, uploads }) {
+function makeHandler({ vault, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, deadProperties, uploads, onNotSaved }) {
   const methods = [...READ_METHODS, ...(readOnly ? [] : WRITE_METHODS)]
   const locks = createLocks(href)
   const stagingName = (name) => vault.stagingName?.(name, temporaryName()) ?? temporaryName()
@@ -458,6 +458,10 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, digest
       timingSafeEqual(expectedAuthorization, authorization)
     authorization.fill(0)
     if (!authenticated) {
+      // Windows sends each file once without a password and only then answers
+      // the challenge. Refused halfway through a large file it gives up, and
+      // the program that saved the file never hears about it.
+      if (digest && !h.expect) for await (const _ of req.iterator({ destroyOnReturn: false }));
       res.setHeader('WWW-Authenticate', digest?.challenge ?? 'Basic realm="ShieldFive WebDAV"')
       throw new DavError(401)
     }
@@ -584,6 +588,12 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, digest
     }
   }
 
+  // A program that saved to the drive may already believe the file is safe.
+  function reportNotSaved(url, status) {
+    const why = status === 507 ? 'your storage is full' : status === 413 ? 'the file is too large' : 'the upload failed, save it again'
+    onNotSaved?.(`Not saved: ${pathParts(url).join('/')} (${why})`)
+  }
+
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -598,6 +608,7 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, digest
       if (res.headersSent || res.destroyed) return res.destroy()
       const status = error.davStatus ?? (error.serverCode === 'storage_limit_exceeded' ? 507
         : error.status === 413 ? 413 : error.status === 429 ? 503 : 502)
+      if (digest && req.method === 'PUT' && (status === 413 || status >= 500)) reportNotSaved(req.url, status)
       if (status === 503) res.setHeader('Retry-After', '10')
       if (error.reason) res.setHeader('Content-Type', 'text/plain; charset=utf-8')
       res.writeHead(status, { Connection: 'close' }).end(error.reason)
@@ -607,7 +618,7 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, digest
   }
 }
 
-export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, readOnly = false, signal, onReady, onActivity, makeVault = createVault, propertyDirectory, uploadDirectory, bind, username, password, mount = false }) {
+export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, readOnly = false, signal, onReady, onActivity, onNotSaved, makeVault = createVault, propertyDirectory, uploadDirectory, bind, username, password, mount = false }) {
   signal.throwIfAborted()
   const settings = webDavOptions({ bind, username, password })
   const { loopback } = settings
@@ -651,7 +662,7 @@ export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, 
     const { address, family, port: listeningPort } = server.address()
     const authority = `${family === 'IPv6' ? `[${address}]` : address}:${listeningPort}`
     const url = `http://${authority}/`
-    handle = makeHandler({ vault, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, deadProperties: propertyStore(rootKey, propertyDirectory), uploads: resumableUploads(rootKey, uploadDirectory) })
+    handle = makeHandler({ vault, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, onNotSaved, deadProperties: propertyStore(rootKey, propertyDirectory), uploads: resumableUploads(rootKey, uploadDirectory) })
     signal.throwIfAborted()
     signal.addEventListener('abort', stop, { once: true })
     const closed = once(server, 'close')

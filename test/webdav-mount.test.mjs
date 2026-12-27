@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { request as plainRequest } from 'node:http'
 import { test } from 'node:test'
 
 import { parseRequest } from '../src/agent/protocol.mjs'
@@ -29,6 +30,32 @@ test('a mounted drive signs in with Digest only', async () => {
     await refused(digestHeader(f, 'GET', '/'), 'DELETE') // signed for another request
     await refused(digestHeader(f, 'GET', '/other'))
     await refused('Digest ')
+  } finally { await f.stop() }
+})
+
+test('a large file sent without a password is taken in full before the challenge', async () => {
+  const f = await fixture({ mount: true })
+  try {
+    let sent = 0
+    let answer
+    const piece = Buffer.alloc(1024 * 1024)
+    await new Promise((resolve, reject) => {
+      const req = plainRequest(new URL('/large.bin', f.url), { method: 'PUT', headers: { 'Content-Length': 12 * piece.length } }, (res) => {
+        answer = { status: res.statusCode, sent }
+        res.resume().on('end', resolve)
+      })
+      req.on('error', reject)
+      void (async () => {
+        for (let i = 0; i < 12; i++) {
+          sent++
+          await new Promise((done) => req.write(piece, done))
+          await new Promise((done) => setTimeout(done, 5))
+        }
+        req.end()
+      })()
+    })
+    assert.deepEqual(answer, { status: 401, sent: 12 })
+    assert.equal(f.files.size, 0)
   } finally { await f.stop() }
 })
 

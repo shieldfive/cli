@@ -93,6 +93,14 @@ test('the bridge outlives the drive, and a busy drive is forced only on the seco
   assert.deepEqual([asked, seen.ended], [[false, true], 1])
 })
 
+test('a file that did not reach the vault is named in the terminal', async () => {
+  const { drive, seen, ready } = session(async () => ({ place: 'Z:', disconnect: async () => {} }))
+  ready()
+  await tick()
+  drive.line('Not saved: a\u001b[2Kb.txt (your storage is full)')
+  assert.deepEqual(seen.warned, ['Not saved: a\\u{1b}[2Kb.txt (your storage is full)'])
+})
+
 test('ends the bridge and reports failure when the drive cannot be opened', async () => {
   const { drive, seen, ready } = session(async () => { throw new Error('no gvfs') })
   ready()

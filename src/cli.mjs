@@ -1019,6 +1019,7 @@ async function cmdWebDav(flags, { mount = false } = {}) {
         accessToken: createSessionTokens({ ...session, refresh: session.refreshSession }),
         ...options, signal: controller.signal,
         onReady: (ready) => report(webDavReady(ready)),
+        onNotSaved: report,
       })
     } finally {
       session.rootKey.fill(0)

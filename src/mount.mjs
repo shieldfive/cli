@@ -10,6 +10,8 @@ import { mkdir, readFile, rmdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+import { showName } from './terminalText.mjs'
+
 export function assertMountSupported(platform = process.platform) {
   if (!['darwin', 'linux', 'win32'].includes(platform)) throw new Error('sf mount works on macOS, Windows and Linux.')
 }
@@ -194,6 +196,7 @@ export function driveSession({ endBridge, print, warn, connect = connectDrive, r
   let asked = 0
   return {
     line(text) {
+      if (text.startsWith('Not saved: ')) return warn(showName(text))
       lines += `${text}\n`
       // The two lines may come separately.
       if (connecting || !bridgeLines(lines)) return
