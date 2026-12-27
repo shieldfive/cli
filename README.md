@@ -341,6 +341,20 @@ anyway.
   It asks whether to delete a file permanently, but the file goes to the Bin of
   your vault. The free space it shows is that of your own disk.
 
+## Program keys and S3 access
+
+A program key opens the folders you choose, read only or read and write, until
+the day you set. You make and revoke keys in ShieldFive under Settings >
+Program access. With one, programs that speak S3 can use those folders:
+
+```sh
+sf serve s3 --key-file=~/shieldfive.key
+```
+
+The command prints an endpoint on your computer, a bucket and an access key. Files
+are encrypted and decrypted there; ShieldFive only receives ciphertext. Setup for
+rclone, limits and what each error means are in [docs/s3.md](docs/s3.md).
+
 ## WebDAV and rclone access
 
 From a CLI build with WebDAV support, run `sf login` and then start the bridge.
