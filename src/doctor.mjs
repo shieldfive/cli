@@ -60,9 +60,9 @@ function checkTls(url, { address, family }) {
 }
 
 export async function runDoctor({
-  apiBaseUrl, getSession, verbose = false, dnsCheck = checkDns, tlsCheck = checkTls,
+  apiBaseUrl, supabaseUrl = 'https://api.shieldfive.com', getSession, verbose = false, dnsCheck = checkDns, tlsCheck = checkTls,
 }) {
-  const report = []
+  const report = [`Authentication host: ${new URL(supabaseUrl).host}`]
   const routes = [['s3', verbose ? 'S3 PUT' : 'storage'], ['native', verbose ? 'Native direct' : 'backup route']]
   const pass = (label, detail = '') => report.push(`PASS ${label}${detail ? ` (${detail})` : ''}`)
   const fail = (label, detail) => report.push(`FAIL ${label} (${detail})`)

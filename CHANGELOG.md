@@ -5,6 +5,13 @@ All notable changes to `@shieldfive/cli` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- Sign-in goes through `api.shieldfive.com`, because Bitdefender warns about the earlier address. Saved
+  sessions keep working. If a firewall only allows named addresses, allow `api.shieldfive.com`.
+
 ## 0.11.0 - 2026-12-27
 
 ### Added

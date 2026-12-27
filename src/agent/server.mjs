@@ -373,7 +373,7 @@ export function createAgent({
         const { runDoctor } = await import('../doctor.mjs')
         const rootKey = Buffer.from(key)
         try {
-          return await runDoctor({ apiBaseUrl: config.apiBaseUrl, verbose: req.args.verbose === true, getSession: () => ({ accessToken, rootKey }) })
+          return await runDoctor({ apiBaseUrl: config.apiBaseUrl, supabaseUrl: config.supabaseUrl, verbose: req.args.verbose === true, getSession: () => ({ accessToken, rootKey }) })
         } finally {
           rootKey.fill(0)
         }

@@ -10,7 +10,7 @@ import { homedir } from 'node:os'
 
 import { uploadFile } from '../upload.mjs'
 import { deviceId, socketPath } from './paths.mjs'
-import { checkRememberedBackend, rememberedSessionStore } from '../rememberedSession.mjs'
+import { backendStorageConfig, checkRememberedBackend, rememberedSessionStore } from '../rememberedSession.mjs'
 import { createAgent } from './server.mjs'
 
 const MAX_HANDOFF_BYTES = 64_000
@@ -58,7 +58,7 @@ export async function runAgent({ stdin = process.stdin, stdout = process.stdout,
   if (remember) {
     const store = rememberedSessionStore({ home, passphrase: remember.passphrase })
     const record = {
-      apiBaseUrl: config.apiBaseUrl, supabaseUrl: config.supabaseUrl,
+      apiBaseUrl: config.apiBaseUrl, supabaseUrl: backendStorageConfig(config).supabaseUrl,
       userId: session.userId, rootKey: Buffer.from(rootKey).toString('base64'),
       idleMs: handoff.idleMs,
     }

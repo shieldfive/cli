@@ -119,7 +119,7 @@ async function cmdEncrypt(folder) {
 // staging backend, so a normal user only needs SF_EMAIL + SF_PASSWORD.
 const DEFAULTS = {
   apiBaseUrl: 'https://shieldfive.com',
-  supabaseUrl: 'https://dskbmjpanehckhqzkclp.supabase.co',
+  supabaseUrl: 'https://api.shieldfive.com',
   anonKey:
     'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRza2JtanBhbmVoY2tocXprY2xwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzAxMTc3MzEsImV4cCI6MjA4NTY5MzczMX0.AK7K8tyrAWFWgfaa6vvTveqmKiMrL2nY1m7qS9TII9U',
 }
@@ -541,6 +541,7 @@ async function cmdDoctor(flags) {
       const { createSessionTokens } = await import('./sync.mjs')
       report = await runDoctor({
         apiBaseUrl: backendConfig().apiBaseUrl,
+        supabaseUrl: backendConfig().supabaseUrl,
         verbose,
         getSession: !agent && envCredentialsSet() ? async () => {
           const session = await authAndUnlock(readLiveConfig(flags), { quiet: true })

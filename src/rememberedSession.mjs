@@ -168,7 +168,19 @@ export function rememberedSessionStore({ home, passphrase, platform = process.pl
   }
 }
 
+// Transport aliases share a project; persisted identities must survive upgrades
+// and remain readable by an already running older agent.
+const ORIGINAL = {
+  supabaseUrl: 'https://dskbmjpanehckhqzkclp.supabase.co',
+}
+export function backendStorageConfig(config) {
+  const own = config.apiBaseUrl === 'https://shieldfive.com' && config.supabaseUrl === 'https://api.shieldfive.com'
+  return own ? { ...config, ...ORIGINAL } : { ...config }
+}
+
 export function checkRememberedBackend(record, config) {
+  record = backendStorageConfig(record)
+  config = backendStorageConfig(config)
   if (record.apiBaseUrl !== config.apiBaseUrl || record.supabaseUrl !== config.supabaseUrl) {
     throw new Error('Use the original backend configuration to access the remembered session.')
   }
