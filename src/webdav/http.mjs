@@ -157,7 +157,8 @@ function selectRange(req, entry) {
   return { start, end }
 }
 
-function makeHandler({ vault, space, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, deadProperties, uploads, onNotSaved }) {
+function makeHandler({ vault, space, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, onFailure, deadProperties, uploads, onNotSaved }) {
+  const logFailure = failureReporter(onFailure)
   const methods = [...READ_METHODS, ...(readOnly ? [] : WRITE_METHODS)]
   const locks = createLocks(href)
   const stagingName = (name) => vault.stagingName?.(name, temporaryName()) ?? temporaryName()
@@ -603,7 +604,8 @@ function makeHandler({ vault, space, authority, loopback, expectedAuthorization,
     } catch (error) {
       if (res.headersSent || res.destroyed) return res.destroy()
       const status = error.davStatus ?? (error.serverCode === 'storage_limit_exceeded' ? 507
-        : error.status === 413 ? 413 : error.status === 429 ? 503 : 502)
+        : error.status === 413 ? 413 : passing(error) ? 503 : 502)
+      if (status >= 500) logFailure(req.method, error, status)
       if (digest && req.method === 'PUT' && (status === 413 || status >= 500)) reportNotSaved(req.url, status)
       if (status === 503) res.setHeader('Retry-After', '10')
       if (error.reason) res.setHeader('Content-Type', 'text/plain; charset=utf-8')
@@ -614,7 +616,31 @@ function makeHandler({ vault, space, authority, loopback, expectedAuthorization,
   }
 }
 
-export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, readOnly = false, signal, onReady, onActivity, onNotSaved, makeVault = createVault, propertyDirectory, uploadDirectory, bind, username, password, mount = false }) {
+// A dropped connection or a busy service: the client should try again later,
+// not give up on the whole backup.
+function passing(error) {
+  return Boolean(error.uploadNetworkError || error.storageBusy) ||
+    error.status === 408 || error.status === 429 || error.status >= 500
+}
+
+// Says why, in the container log too. Never a file name, an address or a key.
+export function failureReporter(report = (text) => process.stderr.write(`${text}\n`), now = Date.now) {
+  const seen = new Map()
+  return (method, error, status) => {
+    const what = { PUT: 'saving a file', GET: 'reading a file', DELETE: 'deleting', MOVE: 'renaming', PROPFIND: 'listing a folder' }[method] ?? 'a request'
+    const allowed = new Set(['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'])
+    const code = [error.networkCode, error.cause?.code, error.code].find((value) => allowed.has(value))
+      ?? (Number.isInteger(error.status) && error.status >= 100 && error.status <= 599 ? String(error.status) : 'unknown')
+    const key = `${what}:${code}`
+    const previous = seen.get(key)
+    const time = now()
+    if (previous && time - previous.time < 60_000) { previous.more++; return }
+    seen.set(key, { time, more: 0 })
+    report(`WebDAV: ${what} failed (answer ${status}, reason ${code}).${previous?.more ? ` (+${previous.more} more)` : ''}`)
+  }
+}
+
+export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, readOnly = false, signal, onReady, onActivity, onNotSaved, onFailure, makeVault = createVault, propertyDirectory, uploadDirectory, bind, username, password, mount = false }) {
   signal.throwIfAborted()
   const settings = webDavOptions({ bind, username, password })
   const { loopback } = settings
@@ -660,7 +686,7 @@ export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, 
     const { address, family, port: listeningPort } = server.address()
     const authority = `${family === 'IPv6' ? `[${address}]` : address}:${listeningPort}`
     const url = `http://${authority}/`
-    handle = makeHandler({ vault, space, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, onNotSaved, deadProperties: propertyStore(rootKey, propertyDirectory), uploads: resumableUploads(rootKey, uploadDirectory) })
+    handle = makeHandler({ vault, space, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, onNotSaved, onFailure, deadProperties: propertyStore(rootKey, propertyDirectory), uploads: resumableUploads(rootKey, uploadDirectory) })
     signal.throwIfAborted()
     signal.addEventListener('abort', stop, { once: true })
     const closed = once(server, 'close')
