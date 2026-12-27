@@ -10,7 +10,7 @@
 import { webDavOptions } from '../webdav/options.mjs'
 import { isAbsolute } from 'node:path'
 
-export const OPS = Object.freeze(['status', 'doctor', 'upload', 'sync', 'push', 'tidy', 'thumbnails', 'verify', 'webdav', 'lock', 'logout'])
+export const OPS = Object.freeze(['status', 'quota', 'doctor', 'upload', 'sync', 'push', 'tidy', 'thumbnails', 'verify', 'webdav', 'lock', 'logout'])
 const OP_SET = new Set(OPS)
 
 export const MAX_LINE_BYTES = 1_000_000

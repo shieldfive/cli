@@ -102,6 +102,7 @@ npm test
 ```
 sf login [--remember] [--idle=<hours>]       sign in and start the agent (locks after 8 h idle)
 sf status                                    is an agent running, and for which account
+sf quota                                     show account storage usage and allowance
 sf logout [--everywhere]                     revoke the session and stop the agent; --everywhere signs out every device
 sf push <folder> [--include-dotfiles]        copy a whole folder tree into a new vault folder; rerun to resume
                  [--media] [--no-thumbnails] into Media instead; skip encrypted previews
@@ -340,6 +341,8 @@ anyway.
 - Windows Explorer does not notice changes made elsewhere: press F5 to refresh.
   It asks whether to delete a file permanently, but the file goes to the Bin of
   your vault. The free space it shows is that of your own disk.
+- `sf quota` shows how much of your plan is used, and so does `rclone about`.
+  macOS shows no free space for the drive.
 
 ## Program keys and S3 access
 
