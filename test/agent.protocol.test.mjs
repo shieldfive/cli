@@ -15,10 +15,10 @@ import {
 
 const req = (obj) => JSON.stringify(obj)
 
-test('the operation list is exactly the write-only set', () => {
+test('the operation list exposes only supported agent commands', () => {
   // push / thumbnails write; tidy only moves or deletes EMPTY NAS/system
   // folders. None returns a name, a key or file contents: counts only.
-  assert.deepEqual([...OPS].sort(), ['doctor', 'lock', 'logout', 'push', 'status', 'sync', 'thumbnails', 'tidy', 'upload', 'verify', 'webdav'])
+  assert.deepEqual([...OPS].sort(), ['doctor', 'lock', 'logout', 'push', 'quota', 'status', 'sync', 'thumbnails', 'tidy', 'upload', 'verify', 'webdav'])
 })
 
 test('operations that would read, list, decrypt or export are refused', () => {

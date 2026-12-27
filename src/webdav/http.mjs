@@ -8,6 +8,7 @@ import { resumableUploads } from './resume.mjs'
 import { createLocks, ifConditions, lockScope, supportedLocks } from './locks.mjs'
 import { emptyProperty, propertyKey, propertyStore, propertyUpdates, readXml, xml } from './properties.mjs'
 
+import { spaceReader } from '../storageQuota.mjs'
 import { DavError, spoolBody } from './content.mjs'
 import { isLoopbackAddress, protectCredentialDirectory, webDavOptions } from './options.mjs'
 import { createVault, validName } from './vault.mjs'
@@ -64,6 +65,12 @@ const properties = new Map(Object.entries({
   lockdiscovery: () => '',
   ...dates,
 }))
+// RFC 4331. Only sent when asked for by name, so they are not in the list above.
+const quota = new Map(Object.entries({
+  'quota-available-bytes': (space) => space.available,
+  'quota-used-bytes': (space) => space.used,
+}))
+const asksForSpace = ({ mode, requested }) => mode === 'prop' && requested.some(({ uri, local }) => uri === 'DAV:' && quota.has(local))
 
 async function propRequest(req) {
   let depth = 0
@@ -91,7 +98,7 @@ function href(parts, folder = false) {
   return '/' + parts.map(encodeURIComponent).join('/') + (folder && parts.length ? '/' : '')
 }
 
-function propResponse(entry, parts, { mode, requested }, dead, locks) {
+function propResponse(entry, parts, { mode, requested }, dead, locks, space) {
   const name = href(parts, entry.folder)
   const found = []
   const missing = []
@@ -101,6 +108,7 @@ function propResponse(entry, parts, { mode, requested }, dead, locks) {
   ]
   for (const { uri, local } of wanted) {
     let value = uri === 'DAV:' ? properties.get(local)?.(entry) : undefined
+    if (space && uri === 'DAV:' && entry.folder && mode === 'prop') value ??= quota.get(local)?.(space)
     if (locks && uri === 'DAV:' && local === 'supportedlock') value = supportedLocks
     if (locks && uri === 'DAV:' && local === 'lockdiscovery') value = locks.covering(parts).map(locks.markup).join('')
     const saved = dead.get(propertyKey({ uri, local }))
@@ -149,7 +157,7 @@ function selectRange(req, entry) {
   return { start, end }
 }
 
-function makeHandler({ vault, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, deadProperties, uploads, onNotSaved }) {
+function makeHandler({ vault, space, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, deadProperties, uploads, onNotSaved }) {
   const methods = [...READ_METHODS, ...(readOnly ? [] : WRITE_METHODS)]
   const locks = createLocks(href)
   const stagingName = (name) => vault.stagingName?.(name, temporaryName()) ?? temporaryName()
@@ -528,13 +536,15 @@ function makeHandler({ vault, authority, loopback, expectedAuthorization, digest
         }
       }
       const getProperties = await deadProperties.snapshot()
+      // macOS 27 never finishes connecting a drive that answers this (WebDAVFS 3.0.0).
+      const free = space && entry.folder && asksForSpace(props) && !/^WebDAVFS\//.test(h['user-agent'] ?? '') ? await space() : null
       beginMultiStatus()
-      res.write(propResponse(entry, parts, props, await getProperties(entry), readOnly ? null : locks))
+      res.write(propResponse(entry, parts, props, await getProperties(entry), readOnly ? null : locks, free))
       for (const [name, child] of entries) {
         signal.throwIfAborted()
         const childPath = [...parts, name]
         const row = child
-          ? propResponse(child, childPath, props, await getProperties(child), readOnly ? null : locks)
+          ? propResponse(child, childPath, props, await getProperties(child), readOnly ? null : locks, free)
           : `<D:response><D:href>${href(childPath)}</D:href><D:status>HTTP/1.1 409 Conflict</D:status></D:response>`
         if (!res.write(row)) await once(res, 'drain', { signal })
       }
@@ -618,6 +628,8 @@ export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, 
   const lifetime = new AbortController()
   const files = makeVault({ apiBaseUrl, accessToken, rootKey, signal: lifetime.signal })
   const vault = mount ? withSessionFiles(files) : files
+  // A program key can't read the account's storage.
+  const space = accessToken ? spaceReader({ apiBaseUrl, accessToken }) : null
   const digest = mount ? digestAuth({ username, password }) : null
   let handle
   const dispatch = (req, res) => {
@@ -648,7 +660,7 @@ export async function serveWebDav({ apiBaseUrl, accessToken, rootKey, port = 0, 
     const { address, family, port: listeningPort } = server.address()
     const authority = `${family === 'IPv6' ? `[${address}]` : address}:${listeningPort}`
     const url = `http://${authority}/`
-    handle = makeHandler({ vault, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, onNotSaved, deadProperties: propertyStore(rootKey, propertyDirectory), uploads: resumableUploads(rootKey, uploadDirectory) })
+    handle = makeHandler({ vault, space, authority, loopback, expectedAuthorization, digest, readOnly, onActivity, onNotSaved, deadProperties: propertyStore(rootKey, propertyDirectory), uploads: resumableUploads(rootKey, uploadDirectory) })
     signal.throwIfAborted()
     signal.addEventListener('abort', stop, { once: true })
     const closed = once(server, 'close')

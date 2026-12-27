@@ -22,7 +22,7 @@ export function digestHeader({ username, password, nonce }, method, uri) {
   return `Digest username="${username}", realm="ShieldFive", nonce="${nonce}", uri="${uri}", qop=auth, nc=${nc}, cnonce="${cnonce}", response="${response}", algorithm=MD5`
 }
 
-export async function fixture({ readOnly = false, pageSize = 100, beforeSession, beforeMove, batch = false, separateProcess = false, lan = false, mount = false } = {}) {
+export async function fixture({ readOnly = false, pageSize = 100, beforeSession, beforeMove, batch = false, separateProcess = false, lan = false, mount = false, space } = {}) {
   const rootKey = randomBytes(32)
   const files = new Map()
   const folders = new Map()
@@ -58,6 +58,7 @@ export async function fixture({ readOnly = false, pageSize = 100, beforeSession,
       files.get(id).parts.set(Number(part), bytes)
       return res.writeHead(200, { ETag: '"' + createHash('md5').update(bytes).digest('hex') + '"' }).end()
     }
+    if (endpoint === '/api/subscription' && space) return json(space(), space().status ?? 200)
     if (endpoint === '/api/folders/tree') {
       function tree(parent) {
         return [...folders.values()].filter((f) => f.parent_id === parent).map((f) => ({ ...f, children: tree(f.id) }))

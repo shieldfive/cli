@@ -100,7 +100,8 @@ test('sf mount opens a drive on Windows, and files go both ways', {
   skip: process.platform !== 'win32' || !process.env.SF_TEST_WINDOWS_MOUNT,
   timeout: 240_000,
 }, async (t) => {
-  const f = await fixture({ mount: true })
+  const space = () => ({ totalUsedBytes: 3e9, storageLimitBytes: 9e9, storageMetered: true })
+  const f = await fixture({ mount: true, space })
   t.after(() => f.stop())
   const drive = await connectDrive(f)
   let connected = true

@@ -5,6 +5,14 @@ All notable changes to `@shieldfive/cli` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.11.0 - 2026-12-27
+
+### Added
+
+- The vault over WebDAV now says how much of your plan is used and free. `rclone about`,
+  the Linux file manager and other programs show it. macOS doesn't, because its drive stops connecting when it gets this number.
+- `sf quota` prints the same.
+
 ## 0.10.0 - 2026-12-27
 
 ### Added
