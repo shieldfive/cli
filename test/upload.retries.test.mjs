@@ -491,7 +491,7 @@ test('doctor reports API time, DNS, TLS, both upload paths and Bin deletion', as
     },
   })
   assert.deepEqual(report.map((line) => line.split(' (')[0]), [
-    'PASS API reachability', 'PASS Clock skew', 'PASS Storage DNS', 'PASS Storage TLS IPv4', 'WARN Storage TLS IPv6',
+    'Authentication host: api.shieldfive.com', 'PASS API reachability', 'PASS Clock skew', 'PASS Storage DNS', 'PASS Storage TLS IPv4', 'WARN Storage TLS IPv6',
     'PASS Test upload S3 PUT', 'PASS Delete test upload S3 PUT',
     'PASS Storage DNS', 'PASS Storage TLS IPv4', 'WARN Storage TLS IPv6',
     'PASS Test upload Native direct', 'PASS Delete test upload Native direct',
