@@ -5,14 +5,14 @@ All notable changes to `@shieldfive/cli` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.11.1 - 2026-12-29
 
 ### Fixed
 
-- WebDAV retries transient failures with 503 and Retry-After, and reports private, rate-limited failure reasons in the terminal and Docker logs.
-
 - Sign-in goes through `api.shieldfive.com`, because Bitdefender warns about the earlier address. Saved
   sessions keep working. If a firewall only allows named addresses, allow `api.shieldfive.com`.
+- WebDAV says in the terminal and in the Docker log why a request failed, without file names or keys. A dropped
+  connection or a busy service is answered with 503 and "try again in 10 seconds", so backup programs go on.
 
 ## 0.11.0 - 2026-12-27
 
