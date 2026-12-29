@@ -381,6 +381,13 @@ In `rclone config`, create a remote named `shieldfive` with these settings:
 | Vendor | `other` |
 | User and password | The values in the printed credentials file |
 
+Or in one command. `--obscure` is needed: without it rclone can take the
+generated password for one that is already obscured, and answers 401.
+
+```sh
+rclone config create shieldfive webdav url=http://127.0.0.1:8765 vendor=other user=NAME pass=PASSWORD --obscure
+```
+
 Use the next session's credentials after restarting the bridge. Keep the remote
 config private and run rclone and the bridge on the same machine.
 
@@ -396,6 +403,11 @@ directory. For writes, start the bridge without `--read-only`. `rclone sync`
 can delete destination files, so use `--dry-run` when checking a sync command.
 WebDAV deletion moves vault entries to the Bin. The generic WebDAV backend does
 not report remote hashes, so use `--download` for a content check.
+
+Plain WebDAV carries no checksums, and rclone does not use its times. `rclone copy`
+and `rclone sync` therefore compare sizes only and skip a changed file whose size
+stayed the same. Add `--ignore-times` to upload every file again, or use
+[`sf serve s3`](docs/s3.md), which keeps times and checksums.
 
 To keep a separately encrypted directory, add a second `rclone config` remote
 named `shieldfive-crypt` with type `crypt` and set `remote` to

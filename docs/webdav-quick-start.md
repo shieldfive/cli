@@ -7,7 +7,7 @@ For access from other devices or a headless installation, see the [Docker and NA
 Run these commands in Terminal and leave the bridge running.
 
 ```sh
-npm install -g @shieldfive/cli@0.6.17
+npm install -g @shieldfive/cli
 sf login
 sf serve webdav --port=8765
 ```
@@ -18,12 +18,24 @@ Open the printed **Credentials file** locally. In Finder press **⌘K**, enter `
 
 Run `rclone config` and create a remote named `shieldfive`. Choose storage type `webdav`, URL `http://127.0.0.1:8765/`, and vendor `other`. Enter the username and password from the bridge’s credentials file.
 
+Or in one command. `--obscure` is needed: without it rclone can take the
+generated password for one that is already obscured, and answers 401.
+
+```sh
+rclone config create shieldfive webdav url=http://127.0.0.1:8765 vendor=other user=NAME pass=PASSWORD --obscure
+```
+
 ```sh
 rclone lsf shieldfive:
 rclone copy ./Photos shieldfive:Photos
 rclone copy shieldfive:Photos ./Photos-readback
 rclone check --download ./Photos shieldfive:Photos
 ```
+
+Plain WebDAV carries no checksums, and rclone does not use its times. `rclone copy`
+and `rclone sync` therefore compare sizes only and skip a changed file whose size
+stayed the same. Add `--ignore-times` to upload every file again, or use
+[`sf serve s3`](s3.md), which keeps times and checksums.
 
 For a read-only filesystem mount on macOS, run this in another terminal. [rclone NFS mount](https://rclone.org/commands/rclone_nfsmount/)
 
@@ -41,7 +53,7 @@ Unmount with `umount "$HOME/shieldfive-mount"` before stopping rclone and the br
 In PowerShell, install the CLI and supply your account email and password for this session. If your vault has a separate password, set `SF_VAULT_PASSWORD` the same way. Leave the bridge running.
 
 ```powershell
-npm install -g @shieldfive/cli@0.6.17
+npm install -g @shieldfive/cli
 $env:SF_EMAIL = Read-Host "ShieldFive email"
 $env:SF_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host "ShieldFive password" -AsSecureString)).Password
 sf serve webdav --port=8765
