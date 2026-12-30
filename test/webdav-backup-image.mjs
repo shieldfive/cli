@@ -67,7 +67,7 @@ async function restore(version, expected, label) {
     if (JSON.stringify(await manifest(join(root, dest))) !== JSON.stringify(expected)) throw new Error('Restored SHA-256 manifest differs')
   })
 }
-const cli = 'ghcr.io/shieldfive/cli:0.11.3'
+const cli = 'ghcr.io/shieldfive/cli:0.11.4'
 const forwarder = `${name}-forward`
 const server = `${name}-bridge`
 const volume = `${name}-remembered`
