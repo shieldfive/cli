@@ -60,7 +60,9 @@ export function createUplinkPace(pace = SEND_PACE) {
       else if (!failed && tookMs <= pace.quickMs) longer = false
       // Parts that were slow together lower the limit once, not once each. A
       // refusal or a broken connection says nothing about the line.
-      if (deadline.aborted || !failed && tookMs > pace.slowMs) limit = Math.min(limit, Math.max(1, Math.floor(send.most / 2)))
+      // A missed deadline costs minutes, so it takes the bigger step.
+      if (deadline.aborted) limit = Math.min(limit, Math.max(1, Math.floor(send.most / 3)))
+      else if (!failed && tookMs > pace.slowMs) limit = Math.min(limit, Math.max(1, Math.floor(send.most / 2)))
       else if (!failed && tookMs <= pace.quickMs) limit = Math.min(MOST, limit + 1)
     }
   }

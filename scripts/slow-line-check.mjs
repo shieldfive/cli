@@ -39,7 +39,8 @@ try {
       if (req.url.startsWith('/storage/')) {
         const id = req.url.split('/')[2], chunks = [], entry = { req, res }
         req.pause(); req.socket.pause(); active.add(entry)
-        req.on('end', () => { active.delete(entry); const s = sessions.get(id); s.parts.set(Number(req.headers['x-bz-part-number'] || 1), Buffer.concat(chunks)); json(res, { fileId: id }) })
+        entry.finish = () => { if (!active.delete(entry)) return; const s = sessions.get(id); s.parts.set(Number(req.headers['x-bz-part-number'] || 1), Buffer.concat(chunks)); json(res, { fileId: id }) }
+        entry.left = Number(req.headers['content-length'])
         req.on('aborted', () => active.delete(entry))
         entry.chunks = chunks
         return
@@ -86,7 +87,9 @@ try {
     for (const e of active) {
       e.req.socket.resume()
       const n = Math.min(Math.floor(tokens), e.req.readableLength)
-      if (n > 0) { const b = e.req.read(n); if (b) { e.chunks.push(b); tokens -= b.length; bytes += b.length } }
+      if (n > 0) { const b = e.req.read(n); if (b) { e.chunks.push(b); tokens -= b.length; bytes += b.length; e.left -= b.length } }
+      // All there: a paused stream never says so by itself.
+      if (e.left <= 0) { e.req.socket.resume(); e.finish(); continue }
       e.req.socket.pause()
     }
   }, 10)
