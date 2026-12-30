@@ -119,8 +119,8 @@ export async function scanTree(source, { includeDotfiles = false } = {}) {
   const skipped = { symlinks: [], dotfiles: [], other: [], system: [] }
   async function walk(dir, rel) {
     const names = (await readdir(dir)).sort()
-    for (let i = 0; i < names.length; i += 32) {
-      const entries = await Promise.all(names.slice(i, i + 32).map(async (name) => {
+    for (let i = 0; i < names.length; i += 16) {
+      const entries = await Promise.all(names.slice(i, i + 16).map(async (name) => {
         const path = join(dir, name)
         const relPath = rel ? `${rel}/${name}` : name
         const info = name.startsWith('.') && !includeDotfiles ? null : await lstat(path)
@@ -523,8 +523,13 @@ export async function runPush({
       (scan.skipped.other.length ? `; skipping ${scan.skipped.other.length} special files` : '') +
       (scan.skipped.system.length ? `; skipping ${scan.skipped.system.length} NAS/system folders (like @eaDir, #recycle)` : ''),
   )
-  for (const p of scan.skipped.symlinks) log(`skipped ${showName(p)}: symbolic link (not followed)`)
-  for (const p of scan.skipped.other) log(`skipped ${showName(p)}: not a regular file`)
+  for (const p of scan.skipped.symlinks.slice(0, 5)) log(`skipped ${showName(p)}: symbolic link (not followed)`)
+  for (const p of scan.skipped.other.slice(0, 5)) log(`skipped ${showName(p)}: not a regular file`)
+
+  for (const kind of ['symlinks', 'other']) {
+    if (scan.skipped[kind].length > 5) log(`and ${scan.skipped[kind].length - 5} more ${kind}`)
+  }
+  if (!scan.files.length && scan.skipped.dotfiles.length) log('Nothing to upload: only hidden entries left out')
 
   const state = await loadState(statePath, { account, source })
   const save = (() => {

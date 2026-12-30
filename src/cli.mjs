@@ -85,12 +85,23 @@ function usage() {
 // rather than followed, so `sf push ~/project` cannot upload ~/.ssh/id_ed25519
 // through a link that points out of the folder. Dotfiles (.env, .git, .DS_Store,
 // sync's own manifest) are skipped unless includeDotfiles is set, matching sync.
-async function* filesIn(folder, { includeDotfiles = false } = {}) {
-  for (const name of await readdir(folder)) {
-    if (!includeDotfiles && name.startsWith('.')) continue
-    const path = join(folder, name)
-    const info = await lstat(path)
-    if (info.isFile()) yield { name, path, size: info.size }
+async function* filesIn(folder, { includeDotfiles = false, skipped } = {}) {
+  const names = await readdir(folder)
+  for (let i = 0; i < names.length; i += 16) {
+    const entries = await Promise.all(names.slice(i, i + 16).map(async name => {
+      if (!includeDotfiles && name.startsWith('.')) {
+        if (skipped) skipped.dotfiles++
+        return null
+      }
+      const path = join(folder, name)
+      return { name, path, info: await lstat(path) }
+    }))
+    for (const entry of entries) {
+      if (!entry) continue
+      const { name, path, info } = entry
+      if (info.isFile()) yield { name, path, size: info.size }
+      else if (!info.isDirectory()) skipped?.[info.isSymbolicLink() ? 'symlinks' : 'other'].push(name)
+    }
   }
 }
 
@@ -501,6 +512,7 @@ function printPushSummary(summary) {
   if (summary.failedCount !== undefined && failed) {
     stderr(`example upload failure: ${summary.failed[0]?.message}\n`)
   }
+  if (summary.total === 0) stderr('Nothing to upload\n')
   const fmt = (n) => `${(n / 1e9).toFixed(2)} GB`
   stderr(
     `push summary: ${summary.uploaded}${summary.total == null ? '' : `/${summary.total}`} files uploaded (${fmt(summary.bytesUploaded)}), ` +
@@ -579,7 +591,7 @@ async function pushFolder(folder, flags) {
   if (agent) {
     const { readdir: readDir } = await import('node:fs/promises')
     const entries = await readDir(resolve(folder), { withFileTypes: true })
-    const tree = flags.media === true || entries.some((e) => e.isDirectory() && !e.name.startsWith('.'))
+    const tree = flags.media === true || entries.some((e) => e.isDirectory() && (flags['include-dotfiles'] === true || !e.name.startsWith('.')))
     if (tree) {
       const { request } = await import('./agent/client.mjs')
       stderr(
@@ -617,12 +629,20 @@ async function pushFolder(folder, flags) {
     const { storageFailureLimit } = await import('./upload.mjs')
     const storageFailures = storageFailureLimit()
     const files = []
-    for await (const file of filesIn(resolve(folder), pushListOptions(flags))) files.push(file)
+    const skipped = { symlinks: [], other: [], dotfiles: 0 }
+    for await (const file of filesIn(resolve(folder), { ...pushListOptions(flags), skipped })) files.push(file)
+    for (const name of skipped.symlinks.slice(0, 5)) stderr(`skipped ${showName(name)}: symbolic link (not followed)\n`)
+    for (const name of skipped.other.slice(0, 5)) stderr(`skipped ${showName(name)}: not a regular file\n`)
+    for (const kind of ['symlinks', 'other']) {
+      if (skipped[kind].length > 5) stderr(`and ${skipped[kind].length - 5} more ${kind}\n`)
+    }
+    if (skipped.dotfiles || skipped.symlinks.length || skipped.other.length) stderr(`Left-out entries: ${skipped.dotfiles} hidden (use --include-dotfiles to send them), ${skipped.symlinks.length} symlinks, ${skipped.other.length} special files\n`)
+    if (!files.length) stderr(skipped.dotfiles ? 'Nothing to upload: only hidden entries left out\n' : 'Nothing to upload\n')
     let differs = 0
     let uploaded = 0
     let stoppedBy
     let nativeDirect = false
-    stderr(`Starting uploads: 0/${files.length} files uploaded.\n`)
+    if (files.length) stderr(`Starting uploads: 0/${files.length} files uploaded.\n`)
     for (const { name, path } of files) {
       let result
       try {

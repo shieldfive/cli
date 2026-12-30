@@ -5,6 +5,14 @@ All notable changes to `@shieldfive/cli` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.11.5 - 2026-12-30
+
+### Fixed
+
+- `push` says what it leaves out: how many hidden files (and that `--include-dotfiles` sends them), links and
+  special files. A folder with only hidden files or folders no longer looks like an empty one. At most five
+  names are listed. The last summary line keeps its form, for scripts that read it.
+
 ## 0.11.4 - 2026-12-30
 
 ### Fixed
