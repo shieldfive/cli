@@ -135,11 +135,11 @@ export function createVault({ apiBaseUrl, accessToken, rootKey, signal, fetchImp
     return result
   }
 
-  async function children(parent) {
+  async function children(parent, { fresh = false } = {}) {
     if (!parent.folder) throw new DavError(409)
     const id = parent.id
     const cached = caches.get(id)
-    if (cached?.until > Date.now()) {
+    if (!fresh && cached?.until > Date.now()) {
       caches.delete(id)
       caches.set(id, cached)
       return cached.entries
