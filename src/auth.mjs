@@ -13,6 +13,7 @@
 
 import { createClient } from '@supabase/supabase-js'
 import { buildSignInCredentials } from './loginSecret.mjs'
+import { networkError } from './network.mjs'
 
 // If the account requires an AAL2 step-up, run the TOTP challenge/verify flow
 // and return the elevated access token. Returns null when no step-up is needed
@@ -186,12 +187,20 @@ export async function refreshAccessToken({
   if (!refreshToken) {
     throw new Error('No refresh token is held. Run sf login again.')
   }
-  const res = await fetchImpl(new URL('/auth/v1/token?grant_type=refresh_token', supabaseUrl), {
-    method: 'POST',
-    headers: { apikey: anonKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refresh_token: refreshToken }),
-    signal,
-  })
+  const url = new URL('/auth/v1/token?grant_type=refresh_token', supabaseUrl)
+  let res
+  try {
+    res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+      signal,
+    })
+  } catch (cause) {
+    // Marked as a connection failure, so that an upload waits for the
+    // connection instead of giving the file up.
+    throw networkError('Renew sign-in', cause, url.host)
+  }
   const body = await res.json().catch(() => ({}))
   if (!res.ok || !body.access_token || !body.refresh_token) {
     const err = new Error(`Session refresh failed (HTTP ${res.status})`)
