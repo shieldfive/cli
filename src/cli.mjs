@@ -85,12 +85,13 @@ function usage() {
 // rather than followed, so `sf push ~/project` cannot upload ~/.ssh/id_ed25519
 // through a link that points out of the folder. Dotfiles (.env, .git, .DS_Store,
 // sync's own manifest) are skipped unless includeDotfiles is set, matching sync.
-async function* filesIn(folder, { includeDotfiles = false } = {}) {
+async function* filesIn(folder, { includeDotfiles = false, skipped } = {}) {
   for (const name of await readdir(folder)) {
     if (!includeDotfiles && name.startsWith('.')) continue
     const path = join(folder, name)
     const info = await lstat(path)
     if (info.isFile()) yield { name, path, size: info.size }
+    else if (!info.isDirectory()) skipped?.[info.isSymbolicLink() ? 'symlinks' : 'other'].push(name)
   }
 }
 
@@ -501,6 +502,7 @@ function printPushSummary(summary) {
   if (summary.failedCount !== undefined && failed) {
     stderr(`example upload failure: ${summary.failed[0]?.message}\n`)
   }
+  if (summary.total === 0) stderr('Nothing to upload\n')
   const fmt = (n) => `${(n / 1e9).toFixed(2)} GB`
   stderr(
     `push summary: ${summary.uploaded}${summary.total == null ? '' : `/${summary.total}`} files uploaded (${fmt(summary.bytesUploaded)}), ` +
@@ -579,7 +581,7 @@ async function pushFolder(folder, flags) {
   if (agent) {
     const { readdir: readDir } = await import('node:fs/promises')
     const entries = await readDir(resolve(folder), { withFileTypes: true })
-    const tree = flags.media === true || entries.some((e) => e.isDirectory() && !e.name.startsWith('.'))
+    const tree = flags.media === true || entries.some((e) => e.isDirectory() && (flags['include-dotfiles'] === true || !e.name.startsWith('.')))
     if (tree) {
       const { request } = await import('./agent/client.mjs')
       stderr(
@@ -617,7 +619,11 @@ async function pushFolder(folder, flags) {
     const { storageFailureLimit } = await import('./upload.mjs')
     const storageFailures = storageFailureLimit()
     const files = []
-    for await (const file of filesIn(resolve(folder), pushListOptions(flags))) files.push(file)
+    const skipped = { symlinks: [], other: [] }
+    for await (const file of filesIn(resolve(folder), { ...pushListOptions(flags), skipped })) files.push(file)
+    for (const name of skipped.symlinks) stderr(`skipped ${showName(name)}: symbolic link (not followed)\n`)
+    for (const name of skipped.other) stderr(`skipped ${showName(name)}: not a regular file\n`)
+    if (!files.length) stderr('Nothing to upload\n')
     let differs = 0
     let uploaded = 0
     let stoppedBy
@@ -653,7 +659,9 @@ async function pushFolder(folder, flags) {
     }
     // Non-zero so a script does not treat a file whose current contents are not
     // in the vault as pushed.
-    stderr(`push summary: ${uploaded}/${files.length} files uploaded, ${differs} changed or skipped\n`)
+    stderr(`push summary: ${uploaded}/${files.length} files uploaded, ${differs} changed or skipped` +
+      (skipped.symlinks.length ? `; skipping ${skipped.symlinks.length} symlinks` : '') +
+      (skipped.other.length ? `; skipping ${skipped.other.length} special files` : '') + '\n')
     if (stoppedBy) throw stoppedBy
     if (differs) process.exitCode = 2
     return
