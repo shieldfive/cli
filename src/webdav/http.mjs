@@ -276,6 +276,17 @@ function makeHandler({ vault, space, authority, loopback, expectedAuthorization,
       locks.remove(parts, token)
       return res.writeHead(204).end()
     }
+    // A client that names the version it means must be held against today's
+    // folder, not a list up to a minute old: another device may have replaced
+    // the file. Plain writes keep the list, or a backup of thousands of files
+    // would load the whole folder for each of them.
+    // The same goes for the wildcard, which some send with each new file.
+    const names = (header) => header && header.trim() !== '*'
+    if (parts.length && !['GET', 'HEAD', 'PROPFIND'].includes(req.method) &&
+      (names(req.headers['if-match']) || names(req.headers['if-none-match']) || req.headers.if?.includes('['))) {
+      const { parent } = await target(parts)
+      if (parent) await vault.children(parent, { fresh: true })
+    }
     const { parent, name, entry } = parts.length ? await target(parts) : { entry: vault.root }
     checkConditions(req, entry)
     const submitted = await checkDavIf(req, parts)

@@ -199,6 +199,8 @@ With an agent running, `sf sync` records uploads in the agent's ledger (see
 manifest in the target folder that records what has already been uploaded (by
 size and mtime), so unchanged files are skipped and an interrupted run does not
 re-upload everything; `sf verify` needs the agent.
+A changed file that keeps both its size and its modification time is not noticed,
+as with rsync's default; save it again or touch it to have it uploaded.
 
 ### Diagnosing storage failures
 

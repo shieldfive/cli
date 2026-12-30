@@ -9,6 +9,23 @@ const MAX_BYTES = 64 * 1024 * 1024
 
 export const isSystemFile = (name) => name === '.DS_Store' || name.startsWith('._')
 
+// What macOS keeps beside a file. It makes the file empty first and fills it
+// afterwards, so empty counts too. Anything else is somebody's own file.
+function isAppleDouble(bytes) {
+  if (!bytes.length) return true
+  if (bytes.length < 26 || bytes.readUInt32BE(0) !== 0x00051607 ||
+    ![0x00010000, 0x00020000].includes(bytes.readUInt32BE(4))) return false
+  const count = bytes.readUInt16BE(24)
+  const end = 26 + count * 12
+  if (!count || end > bytes.length) return false
+  for (let i = 26; i < end; i += 12) {
+    const offset = bytes.readUInt32BE(i + 4)
+    const length = bytes.readUInt32BE(i + 8)
+    if (offset < end || offset + length > bytes.length) return false
+  }
+  return true
+}
+
 export function withSessionFiles(vault, maxBytes = MAX_BYTES) {
   const folders = new Map() // folder id -> Map(name -> entry)
   let used = 0
@@ -32,8 +49,8 @@ export function withSessionFiles(vault, maxBytes = MAX_BYTES) {
     return entry
   }
 
-  async function children(parent) {
-    const real = await vault.children(parent)
+  async function children(parent, options) {
+    const real = await vault.children(parent, options)
     const local = folders.get(parent.id)
     // A file that is really in the vault wins over a session file of that name.
     return local ? new Map([...local, ...real]) : real
@@ -51,7 +68,11 @@ export function withSessionFiles(vault, maxBytes = MAX_BYTES) {
       chunks.push(Buffer.from(chunk))
     }
     if (count !== size) throw new DavError(400)
-    return keep(parent, name, Buffer.concat(chunks))
+    const bytes = Buffer.concat(chunks)
+    if (name !== '.DS_Store' && !isAppleDouble(bytes)) {
+      return vault.put(parent, name, [bytes], size, signal)
+    }
+    return keep(parent, name, bytes)
   }
 
   /** Into the vault under a normal name, or to another session file's name. */

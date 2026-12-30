@@ -59,17 +59,29 @@ test('a large file sent without a password is taken in full before the challenge
   } finally { await f.stop() }
 })
 
+// What macOS writes beside a file: header, one entry, its data.
+const appleDouble = (data) => {
+  const head = Buffer.alloc(38)
+  head.writeUInt32BE(0x00051607, 0)
+  head.writeUInt32BE(0x00020000, 4)
+  head.writeUInt16BE(1, 24)
+  head.writeUInt32BE(9, 26)
+  head.writeUInt32BE(38, 30)
+  head.writeUInt32BE(Buffer.byteLength(data), 34)
+  return head.toString('latin1') + data
+}
+
 test('the system\'s hidden files stay out of the vault, real files reach it', async () => {
   const f = await fixture({ mount: true })
   const uploads = () => f.calls.filter((call) => call.endpoint === '/api/files/create-upload-session').length
   try {
     assert.equal((await put(f, '/a.txt', 'one')).status, 201)
-    for (const body of ['first', 'second']) await put(f, '/._a.txt', body)
+    for (const body of ['first', 'second']) await put(f, '/._a.txt', appleDouble(body))
     assert.equal((await put(f, '/.DS_Store', '')).status, 201)
-    assert.equal(await text(f, '/._a.txt'), 'second')
+    assert.equal(await text(f, '/._a.txt'), appleDouble('second'))
     assert.equal(await text(f, '/.DS_Store'), '')
     assert.deepEqual(await list(f), ['/', '/.DS_Store', '/._a.txt', '/a.txt'])
-    const part = await f.request('/._a.txt', 'GET', { headers: { Range: 'bytes=1-3' } })
+    const part = await f.request('/._a.txt', 'GET', { headers: { Range: 'bytes=39-41' } })
     assert.deepEqual([part.status, await part.text()], [206, 'eco'])
 
     assert.equal((await move(f, '/._a.txt', '/._b.txt')).status, 201)
