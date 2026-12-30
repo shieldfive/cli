@@ -1,7 +1,7 @@
 # Run ShieldFive WebDAV on a NAS
 
 This runs the ShieldFive WebDAV bridge in Docker on your NAS. The image is
-public, for Intel/AMD and ARM: `ghcr.io/shieldfive/cli:0.11.3`. You don't need
+public, for Intel/AMD and ARM: `ghcr.io/shieldfive/cli:0.11.4`. You don't need
 the source code or a GitHub account. It runs as an unprivileged user.
 
 - **Synology:** follow [Synology Container Manager](#synology-container-manager).
@@ -21,7 +21,7 @@ Docker private. Docker administrators can read container environment variables.
 ```yaml
 services:
   webdav:
-    image: ghcr.io/shieldfive/cli:0.11.3
+    image: ghcr.io/shieldfive/cli:0.11.4
     init: true
     command: ["serve", "webdav", "--bind=0.0.0.0", "--port=8765", "--read-only"]
     ports:
@@ -91,7 +91,7 @@ For DSM 7.2 or later with the **Container Manager** package. No terminal needed.
    ```yaml
    services:
      webdav:
-       image: ghcr.io/shieldfive/cli:0.11.3
+       image: ghcr.io/shieldfive/cli:0.11.4
        init: true
        command: ["webdav"] # ["webdav", "--read-only"] if nothing may change your vault
        ports:
@@ -159,7 +159,7 @@ account and the same `HOME` configured for the service. For a native install, us
 the public package so the WebDAV service account can run `sf`:
 
 ```sh
-npm install --global @shieldfive/cli@0.11.3
+npm install --global @shieldfive/cli@0.11.4
 ```
 
 Prepare `/mnt/tank/sf-home` on a POSIX dataset, give UID 568 ownership,
@@ -181,7 +181,7 @@ read-only WebDAV.
 ```yaml
 services:
   webdav:
-    image: ghcr.io/shieldfive/cli:0.11.3
+    image: ghcr.io/shieldfive/cli:0.11.4
     init: true
     command: ["webdav", "--read-only"]
     ports:
