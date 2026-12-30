@@ -31,7 +31,7 @@ async function fixture(t, direct = false) {
   t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
     const url = String(input)
     calls.push(url)
-    if (url.startsWith('https://storage.test') || url === pod) return storage(url, init)
+    if (new URL(url).host === 'storage.test' || url === pod) return storage(url, init)
     const route = new URL(url).pathname
     if (route.endsWith('/create-upload-session')) return Response.json({ uploadKind: direct ? 'direct' : 'large', fileId: id, uploadUrl: 'https://storage.test/seed', authToken: 'token', chunkSize: direct ? 32 : 8, b2FileId: 'large', proofKey: 'ab'.repeat(32) })
     if (route.endsWith('/upload-part-url')) return Response.json({ uploadUrl: 'https://storage.test/fresh', authToken: 'fresh' })
@@ -98,7 +98,7 @@ test('direct deadline immediately switches to the backup route', async (t) => {
   const f = await fixture(t, true)
   f.setStorage((url, init) => url === pod ? Promise.resolve(Response.json({ fileId: 'receipt' })) : f.stall(init.signal))
   await f.send()
-  assert.equal(f.calls.filter((url) => url.startsWith('https://storage.test')).length, 1)
-  assert.ok(f.calls.includes(pod))
+  assert.equal(f.calls.filter((url) => new URL(url).host === 'storage.test').length, 1)
+  assert.ok(f.calls.some((url) => url === pod))
   assert.equal(f.manifests.length, 1)
 })
