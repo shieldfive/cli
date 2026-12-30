@@ -5,13 +5,14 @@ import vm from 'node:vm'
 
 const source = await readFile(new URL('../src/cli.mjs', import.meta.url), 'utf8')
 async function push(entries, flags = {}) {
+  const byName = new Map(entries.map(e => [e.name, e]))
   let output = ''
   const calls = []
   const context = vm.createContext({
     chooseAuth: async () => ({ agent: { account: 'test' } }),
     resolve: x => x, join: (...parts) => parts.join('/'),
     readdir: async () => entries.map(e => e.name),
-    lstat: async path => entries.find(e => path.endsWith(`/${e.name}`)),
+    lstat: async path => byName.get(path.slice(path.lastIndexOf('/') + 1)),
     pushListOptions: () => ({ includeDotfiles: flags['include-dotfiles'] === true }),
     stderr: s => { output += s }, stdout: s => { output += s },
     showName: s => s, process: { env: {}, once() {}, off() {} }, AbortController,
@@ -33,12 +34,31 @@ test('push includes hidden-only directory trees when requested', async () => {
 })
 test('flat push names and counts links and special files with tree exit status', async () => {
   const result = await push([entry('link', 'link'), entry('socket', 'socket')])
-  assert.match(result.output, /skipping 1 symlinks/)
-  assert.match(result.output, /skipping 1 special files/)
+  assert.match(result.output, /1 symlinks/)
+  assert.match(result.output, /1 special files/)
   assert.match(result.output, /skipped link: symbolic link \(not followed\)/)
   assert.match(result.output, /skipped socket: not a regular file/)
   assert.equal(result.code, 0)
 })
 test('empty push clearly says there is nothing to upload', async () => {
   assert.match((await push([])).output, /nothing to upload/i)
+})
+
+test('hidden entries are counted without disclosing names', async () => {
+  const { output } = await push([entry('.secret', 'file')])
+  assert.match(output, /1 hidden .*--include-dotfiles/)
+  assert.doesNotMatch(output, /\.secret/)
+  assert.match(output, /only hidden entries/)
+})
+test('exclusions precede the unchanged last summary line', async () => {
+  const { output } = await push([entry('link', 'link')])
+  assert.match(output, /Left-out entries:/)
+  assert.match(output, /push summary: 0\/0 files uploaded, 0 changed or skipped\n$/)
+})
+test('100,000 links cap names and scan within a few seconds', async () => {
+  const start = performance.now()
+  const { output } = await push(Array.from({ length: 100000 }, (_, i) => entry(`link${i}`, 'link')))
+  assert.equal((output.match(/symbolic link/g) ?? []).length, 5)
+  assert.match(output, /and 99995 more/)
+  assert.ok(performance.now() - start < 5000)
 })

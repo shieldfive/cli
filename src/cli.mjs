@@ -86,12 +86,22 @@ function usage() {
 // through a link that points out of the folder. Dotfiles (.env, .git, .DS_Store,
 // sync's own manifest) are skipped unless includeDotfiles is set, matching sync.
 async function* filesIn(folder, { includeDotfiles = false, skipped } = {}) {
-  for (const name of await readdir(folder)) {
-    if (!includeDotfiles && name.startsWith('.')) continue
-    const path = join(folder, name)
-    const info = await lstat(path)
-    if (info.isFile()) yield { name, path, size: info.size }
-    else if (!info.isDirectory()) skipped?.[info.isSymbolicLink() ? 'symlinks' : 'other'].push(name)
+  const names = await readdir(folder)
+  for (let i = 0; i < names.length; i += 16) {
+    const entries = await Promise.all(names.slice(i, i + 16).map(async name => {
+      if (!includeDotfiles && name.startsWith('.')) {
+        if (skipped) skipped.dotfiles++
+        return null
+      }
+      const path = join(folder, name)
+      return { name, path, info: await lstat(path) }
+    }))
+    for (const entry of entries) {
+      if (!entry) continue
+      const { name, path, info } = entry
+      if (info.isFile()) yield { name, path, size: info.size }
+      else if (!info.isDirectory()) skipped?.[info.isSymbolicLink() ? 'symlinks' : 'other'].push(name)
+    }
   }
 }
 
@@ -619,16 +629,20 @@ async function pushFolder(folder, flags) {
     const { storageFailureLimit } = await import('./upload.mjs')
     const storageFailures = storageFailureLimit()
     const files = []
-    const skipped = { symlinks: [], other: [] }
+    const skipped = { symlinks: [], other: [], dotfiles: 0 }
     for await (const file of filesIn(resolve(folder), { ...pushListOptions(flags), skipped })) files.push(file)
-    for (const name of skipped.symlinks) stderr(`skipped ${showName(name)}: symbolic link (not followed)\n`)
-    for (const name of skipped.other) stderr(`skipped ${showName(name)}: not a regular file\n`)
-    if (!files.length) stderr('Nothing to upload\n')
+    for (const name of skipped.symlinks.slice(0, 5)) stderr(`skipped ${showName(name)}: symbolic link (not followed)\n`)
+    for (const name of skipped.other.slice(0, 5)) stderr(`skipped ${showName(name)}: not a regular file\n`)
+    for (const kind of ['symlinks', 'other']) {
+      if (skipped[kind].length > 5) stderr(`and ${skipped[kind].length - 5} more ${kind}\n`)
+    }
+    if (skipped.dotfiles || skipped.symlinks.length || skipped.other.length) stderr(`Left-out entries: ${skipped.dotfiles} hidden (use --include-dotfiles to send them), ${skipped.symlinks.length} symlinks, ${skipped.other.length} special files\n`)
+    if (!files.length) stderr(skipped.dotfiles ? 'Nothing to upload: only hidden entries left out\n' : 'Nothing to upload\n')
     let differs = 0
     let uploaded = 0
     let stoppedBy
     let nativeDirect = false
-    stderr(`Starting uploads: 0/${files.length} files uploaded.\n`)
+    if (files.length) stderr(`Starting uploads: 0/${files.length} files uploaded.\n`)
     for (const { name, path } of files) {
       let result
       try {
@@ -659,9 +673,7 @@ async function pushFolder(folder, flags) {
     }
     // Non-zero so a script does not treat a file whose current contents are not
     // in the vault as pushed.
-    stderr(`push summary: ${uploaded}/${files.length} files uploaded, ${differs} changed or skipped` +
-      (skipped.symlinks.length ? `; skipping ${skipped.symlinks.length} symlinks` : '') +
-      (skipped.other.length ? `; skipping ${skipped.other.length} special files` : '') + '\n')
+    stderr(`push summary: ${uploaded}/${files.length} files uploaded, ${differs} changed or skipped\n`)
     if (stoppedBy) throw stoppedBy
     if (differs) process.exitCode = 2
     return
