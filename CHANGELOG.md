@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Uploads get through on a slow line. Up to nine parts were sent at once, each with a fixed limit of two
-  minutes; below about 3 Mbit/s they could all miss it, again and again, until the file failed. Now fewer parts
+  minutes; on a slow line they could all miss it, again and again, until the file failed (seen at 0.4 Mbit/s). Now fewer parts
   are sent at once when they are slow, more when the line is quick again, the time allowed goes by the size of
   the part, and a part that was late because others were sending doesn't use up one of its tries.
 - WebDAV: a program that asks to replace one exact version is refused when another device has changed the file
