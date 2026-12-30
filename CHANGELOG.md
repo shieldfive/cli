@@ -5,6 +5,15 @@ All notable changes to `@shieldfive/cli` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- Large uploads survive a lost connection. A few seconds offline could make the whole file fail, and the next
+  run started it again from the beginning. Uploads now wait up to 30 minutes for the connection and go on where
+  they stopped, also when the sign-in has to be renewed meanwhile. A blocked storage server, a refused
+  certificate or a full vault still fail as before.
+
 ## 0.11.2 - 2026-12-29
 
 0.11.1 was never published: its release tag wasn't signed.

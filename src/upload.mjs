@@ -48,6 +48,9 @@ const DELETE_PATH = '/api/files/delete'
 const CAPABILITIES_PATH = '/api/files/upload-capabilities'
 
 const MAX_PART_ATTEMPTS = 7
+// A lost connection doesn't use up the attempts: a few seconds without Wi-Fi
+// used to throw away a file of several GB. Longer than this, the file fails.
+export const OUTAGE_LIMIT_MS = 30 * 60_000
 // Older servers and batch limiters use a one-minute rate window.
 const UPLOAD_RATE_WINDOW_MS = 60_000
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -180,13 +183,35 @@ export function createUploadBatch(apiBaseUrl, accessToken) {
   }
 }
 
-export async function withUploadRetry(send, onRetry, attempts = MAX_PART_ATTEMPTS, stopRetrying) {
+// Our own server can't be reached, by any address: the computer is offline. A
+// storage host that fails alone may be blocked and says so after the attempts;
+// a refused certificate doesn't get better by waiting.
+const isOutage = (error) =>
+  error.uploadNetworkError && !error.storageFailure && !error.uploadRetriesExhausted &&
+  !String(error.networkCode ?? '').startsWith('TLS')
+
+export async function withUploadRetry(send, onRetry, attempts = MAX_PART_ATTEMPTS, stopRetrying, { waitOutOutage = true } = {}) {
   let refreshedAuth = false
   let lastStorageError
+  let outage
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await send(attempt)
     } catch (error) {
+      if (waitOutOutage && isOutage(error) && !stopRetrying?.(error)) {
+        outage ??= { since: Date.now(), tries: 0 }
+        if (Date.now() - outage.since < OUTAGE_LIMIT_MS) {
+          outage.tries += 1
+          // Not an attempt: but never the first one again, whose upload address
+          // may be used up.
+          if (attempt > 1) attempt -= 1
+          // At once at first, later at least every second.
+          const delay = Math.max(outage.tries > 2 ? 1000 : 0, retryDelayMs(outage.tries))
+          onRetry?.(`${error.message}, retrying${delay >= 1000 ? ` in ${Math.ceil(delay / 1000)} s` : ''}`)
+          await sleep(delay)
+          continue
+        }
+      } else outage = undefined
       if (error.storageFailure) lastStorageError = error
       else if (lastStorageError && error.uploadRetriesExhausted) {
         lastStorageError.message += `; ${error.message}`
@@ -821,7 +846,7 @@ export async function deleteUpload({ apiBaseUrl, accessToken, fileId, pendingOnl
     })
     if (!res.ok && res.status !== 404) throw responseError(operation, res, await readJson(res, operation))
     void res.body?.cancel().catch(() => {})
-  }, undefined, 2)
+  }, undefined, 2, undefined, { waitOutOutage: false })
 }
 
 export async function cancelUploadSession(options) {
