@@ -15,7 +15,7 @@ const put = (f, path, body, headers = {}) => f.request(path, 'PUT', {
 })
 const listings = (f) => f.calls.filter((call) => call.endpoint === '/api/files').length
 
-test('a version another device has replaced is refused at once, not after a minute', async () => {
+for (const [header, value] of [['If-Match', (etag) => etag], ['If', (etag) => `([${etag}])`]]) test(`${header}: a version another device has replaced is refused at once, not after a minute`, async () => {
   const f = await fixture()
   try {
     assert.equal((await put(f, '/a.txt', 'one')).status, 201)
@@ -23,7 +23,7 @@ test('a version another device has replaced is refused at once, not after a minu
     const [row] = f.files.values()
     row.folder_id = 'the-other-devices-bin'
     const uploads = f.files.size
-    assert.equal((await put(f, '/a.txt', 'two', { 'If-Match': etag })).status, 412)
+    assert.equal((await put(f, '/a.txt', 'two', { [header]: value(etag) })).status, 412)
     assert.equal(f.files.size, uploads)
   } finally { await f.stop() }
 })
@@ -33,7 +33,7 @@ test('many plain writes into one folder do not load it again each time', async (
   try {
     await put(f, '/first.txt', 'x')
     const before = listings(f)
-    for (let i = 0; i < 40; i++) assert.equal((await put(f, `/file-${i}.txt`, 'x')).status, 201)
+    for (let i = 0; i < 40; i++) assert.equal((await put(f, `/file-${i}.txt`, 'x', i % 2 ? { 'If-None-Match': '*' } : {})).status, 201)
     assert.equal(listings(f), before)
   } finally { await f.stop() }
 })
