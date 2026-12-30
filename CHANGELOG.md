@@ -5,6 +5,20 @@ All notable changes to `@shieldfive/cli` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.11.4 - 2026-12-30
+
+### Fixed
+
+- Uploads get through on a slow line. Up to nine parts were sent at once, each with a fixed limit of two
+  minutes; on a slow line they could all miss it, again and again, until the file failed (seen at 0.4 Mbit/s). Now fewer parts
+  are sent at once when they are slow, more when the line is quick again, the time allowed goes by the size of
+  the part, and a part that was late because others were sending doesn't use up one of its tries.
+- WebDAV: a program that asks to replace one exact version is refused when another device has changed the file
+  meanwhile. Until now a list up to a minute old could accept it, and the file ended up twice under one name.
+  Nothing was overwritten.
+- WebDAV: your own files whose names begin with `._` are stored. They were confirmed, but gone after
+  disconnecting. Only what macOS writes beside a file stays out, as before.
+
 ## 0.11.3 - 2026-12-30
 
 ### Fixed

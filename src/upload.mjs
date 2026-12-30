@@ -19,7 +19,8 @@ import { Agent, fetch as undiciFetch } from 'undici'
 import { encryptNameV6 } from '@shieldfive/crypto/vault'
 import { captureDate, encryptCaptureDate, isCaptureMedia } from './captureDate.mjs'
 import { makeThumbnail, thumbnailFields } from './thumbnail.mjs'
-import { MAX_RETRY_DELAY_MS, STORAGE_REQUEST_TIMEOUT_MS, networkRequest, readJson, resolveToken } from './network.mjs'
+import { MAX_RETRY_DELAY_MS, networkRequest, readJson, resolveToken } from './network.mjs'
+import { createUplinkPace } from './uplinkPace.mjs'
 
 export { resolveToken } from './network.mjs'
 
@@ -194,6 +195,7 @@ export async function withUploadRetry(send, onRetry, attempts = MAX_PART_ATTEMPT
   let refreshedAuth = false
   let lastStorageError
   let outage
+  let crowded = 0
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await send(attempt)
@@ -216,6 +218,17 @@ export async function withUploadRetry(send, onRetry, attempts = MAX_PART_ATTEMPT
       else if (lastStorageError && error.uploadRetriesExhausted) {
         lastStorageError.message += `; ${error.message}`
         throw lastStorageError
+      }
+      // The line was shared: fewer send at once now, so this one starts over
+      // without using up a try. The limit is for a server that never answers.
+      if (error.lineWasCrowded && crowded < CROWDED_TRIES && !stopRetrying?.(error)) {
+        crowded += 1
+        // The number goes on after the first: its upload address may be used up.
+        if (attempt > 1) attempt -= 1
+        else attempts += 1
+        onRetry?.(`${error.message}; the line is slow, sending fewer parts at once`)
+        await sleep(0)
+        continue
       }
       const authRejected = error.storageAuthRejected && !refreshedAuth
       if (attempt >= attempts || error.uploadRetriesExhausted || stopRetrying?.(error) ||
@@ -396,6 +409,8 @@ async function requestUploadUrl({ apiBaseUrl, accessToken, fileId, auth }, metad
 }
 
 const STORAGE_ATTEMPTS = 3
+// From 48 sends at once down to one, and the longer deadline.
+const CROWDED_TRIES = 7
 const CONSECUTIVE_STORAGE_FAILURES = 3
 
 export function storageFailureLimit() {
@@ -420,7 +435,12 @@ const STORAGE_CODES = new Set([
   'bad_auth_token', 'expired_auth_token', 'too_busy', 'unauthorized',
 ])
 
+// One uplink for everything this process sends (uplinkPace.mjs).
+const uplink = createUplinkPace()
+
 const storageDispatcher = new Agent({
+  // The sending has its own deadline; undici's 300 s would cut a slow one off.
+  headersTimeout: 700_000,
   connect: process.env.SF_STORAGE_IPV4 === '1'
     ? { family: 4 }
     : { autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 250 },
@@ -435,11 +455,12 @@ function storageFetch(url, init) {
   return globalThis.fetch === builtinFetch ? undiciFetch(url, init) : globalThis.fetch(url, init)
 }
 
-async function sendStorage(url, init, operation) {
+async function sendStorage(url, init, operation, timed) {
   const host = new URL(url).host
   let res
   try {
-    res = await networkRequest(url, { ...init, redirect: 'error', dispatcher: storageDispatcher }, operation, STORAGE_REQUEST_TIMEOUT_MS, storageFetch)
+    res = await timed(init.body.byteLength, (deadline) =>
+      networkRequest(url, { ...init, redirect: 'error', dispatcher: storageDispatcher }, operation, deadline, storageFetch))
   } catch (err) {
     err.storageFailure = true
     err.message = `${operation} failed (${err.networkCode}) at ${storageHost(host)}`
@@ -476,7 +497,7 @@ async function timeUpload(phase, run) {
 async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, onRetry, beforeStorage, directUpload }) {
   const operation = 'Get backup route target'
   const auth = { refreshed: false }
-  const { objectKey, stagedFileId } = await withUploadRetry(async () => {
+  const { objectKey, stagedFileId } = await withUploadRetry(() => uplink.turn(async (timed) => {
     try {
       const cached = directUpload.target
       const reuse = cached?.apiBaseUrl === String(apiBaseUrl) && cached.expiresAt > Date.now()
@@ -513,7 +534,7 @@ async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, o
               'Content-Length': String(ciphertext.byteLength),
             },
             body: ciphertext,
-          }, 'Backup route upload')
+          }, 'Backup route upload', timed)
           try {
             return await readJson(uploaded, 'Backup route upload')
           } catch (error) {
@@ -544,7 +565,7 @@ async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, o
       err.storageFailure = true
       throw err
     }
-  }, onRetry, STORAGE_ATTEMPTS)
+  }), onRetry, STORAGE_ATTEMPTS)
 
   // Retry promotion with the same staged version. A lost response can arrive
   // after the server already copied and deleted that version.
@@ -570,7 +591,7 @@ async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, o
 }
 
 async function putDirectPresigned({ context, session, ciphertext, onRetry, beforeStorage, canUseNative }) {
-  await withUploadRetry(async (attempt) => {
+  await withUploadRetry((attempt) => uplink.turn(async (timed) => {
     const credentials = attempt === 1
       ? session
       : await refreshUploadUrl(context, { kind: 'direct' }, onRetry)
@@ -582,9 +603,9 @@ async function putDirectPresigned({ context, session, ciphertext, onRetry, befor
         'Content-Length': String(ciphertext.byteLength),
       },
       body: ciphertext,
-    }, 'Direct upload')
+    }, 'Direct upload', timed)
     void res.body?.cancel().catch(() => {})
-  }, onRetry, STORAGE_ATTEMPTS, canUseNative ? canFallback : undefined)
+  }), onRetry, STORAGE_ATTEMPTS, canUseNative ? canFallback : undefined)
 }
 
 async function finalizeUpload({
@@ -738,7 +759,7 @@ async function uploadMultipart({ uploadBatch, apiBaseUrl, accessToken, session, 
         const operation = `Upload part ${partNumber}`
         if (signed) {
           const checksum = createHash('md5').update(ciphertext).digest('hex')
-          const etag = await withUploadRetry(async () => {
+          const etag = await withUploadRetry(() => uplink.turn(async (timed) => {
             const { uploadUrl } = await refreshUploadUrl(context, {
               kind: 's3-multipart', partNumber, contentLength: ciphertext.byteLength,
             }, onRetry)
@@ -747,18 +768,18 @@ async function uploadMultipart({ uploadBatch, apiBaseUrl, accessToken, session, 
               method: 'PUT',
               headers: { 'Content-Length': String(ciphertext.byteLength) },
               body: ciphertext,
-            }, operation)
+            }, operation, timed)
             const tag = res.headers.get('etag')
             void res.body?.cancel().catch(() => {})
             if (tag !== checksum && tag !== `"${checksum}"`) {
               throw Object.assign(new Error(`${operation} returned an invalid checksum at ${storageHost(new URL(uploadUrl).host)}`), { storageFailure: true })
             }
             return tag
-          }, onRetry, STORAGE_ATTEMPTS)
+          }), onRetry, STORAGE_ATTEMPTS)
           partETags[chunkIndex] = etag
         } else {
           const slot = urlPool.pop()
-          const credentials = await withUploadRetry(async (attempt) => {
+          const credentials = await withUploadRetry((attempt) => uplink.turn(async (timed) => {
             const current = (attempt === 1 && slot) || await refreshUploadUrl(context, undefined, onRetry)
             await beforeStorage?.(new URL(current.uploadUrl))
             const res = await sendStorage(current.uploadUrl, {
@@ -770,10 +791,10 @@ async function uploadMultipart({ uploadBatch, apiBaseUrl, accessToken, session, 
                 'Content-Type': 'application/octet-stream',
               },
               body: ciphertext,
-            }, operation)
+            }, operation, timed)
             void res.body?.cancel().catch(() => {})
             return current
-          }, onRetry, STORAGE_ATTEMPTS)
+          }), onRetry, STORAGE_ATTEMPTS)
           urlPool.push(credentials)
         }
         partSha1ByIndex[chunkIndex] = sha1

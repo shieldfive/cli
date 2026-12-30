@@ -1,5 +1,4 @@
 export const API_REQUEST_TIMEOUT_MS = 30_000
-export const STORAGE_REQUEST_TIMEOUT_MS = 120_000
 export const MAX_RETRY_DELAY_MS = 60_000
 
 export function networkCode(cause) {
@@ -20,10 +19,11 @@ export function networkError(operation, cause, host) {
   })
 }
 
+// `timeoutMs`: milliseconds, or a signal that ends the request.
 export async function networkRequest(url, init, operation, timeoutMs = API_REQUEST_TIMEOUT_MS, fetchImpl = fetch) {
   try {
     return await fetchImpl(url, {
-      ...init, signal: AbortSignal.timeout(timeoutMs),
+      ...init, signal: typeof timeoutMs === 'number' ? AbortSignal.timeout(timeoutMs) : timeoutMs,
     })
   } catch (cause) {
     throw networkError(operation, cause, new URL(url).host)
