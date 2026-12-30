@@ -12,6 +12,8 @@ import { referenceDecrypt } from '../test/v1Reference.mjs'
 const args = process.argv.slice(2)
 const mbit = Number(args.includes('--mbit') ? args[args.indexOf('--mbit') + 1] : 0.4)
 if (!(mbit > 0) || !Number.isFinite(mbit)) throw Error('--mbit must be positive')
+// 0.11.3 plus the WebDAV fix, the last version with nine sends at once.
+const OLD = 'de95794'
 const temp = await mkdtemp(join(tmpdir(), 'sf-slow-'))
 const originalFetch = globalThis.fetch
 let server, agent, ticker, reporter
@@ -19,10 +21,10 @@ const hash = b => createHash('sha256').update(b).digest('hex')
 try {
   let modulePath = resolve('src/migrate.mjs')
   if (args.includes('--old')) {
-    const files = execFileSync('git', ['ls-tree', '-r', '--name-only', 'HEAD', 'src'], { encoding: 'utf8' }).trim().split('\n')
+    const files = execFileSync('git', ['ls-tree', '-r', '--name-only', OLD, 'src'], { encoding: 'utf8' }).trim().split('\n')
     for (const file of files) {
       await mkdir(join(temp, file, '..'), { recursive: true })
-      await writeFile(join(temp, file), execFileSync('git', ['show', `HEAD:${file}`]))
+      await writeFile(join(temp, file), execFileSync('git', ['show', `${OLD}:${file}`]))
     }
     await symlink(resolve('node_modules'), join(temp, 'node_modules'), 'dir')
     modulePath = join(temp, 'src/migrate.mjs')
