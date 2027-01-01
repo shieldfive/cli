@@ -279,6 +279,63 @@ test('a 401 refreshes the token once and repeats the request', async (t) => {
   assert.equal(server.auth.at(-1), 'Bearer tok-3')
 })
 
+// A paying customer's 16 GB file ended with "Get upload credentials failed
+// (HTTP 401)". One renewal had to last for the whole file, and for all parts.
+test('a sign-in refused again later in the same file is renewed again', async (t) => {
+  // One part after the other, so the order of the answers is known.
+  process.env.SF_UPLOAD_CONCURRENCY = '1'
+  t.after(() => { delete process.env.SF_UPLOAD_CONCURRENCY })
+  const server = await startServer({
+    '/api/files/create-upload-session': [401],
+    // Part one and part two are refused, each goes through after a renewal.
+    '/api/files/upload-part-url': [401, 'ok', 401],
+    '/api/files/complete-upload': [401],
+  })
+  t.after(server.close)
+  let n = 1
+  const tokens = createSessionTokens({
+    accessToken: 'tok-1', refreshToken: 'r-1', expiresAt: Date.now() / 1000 + 3600,
+    refresh: async () => ({ accessToken: `tok-${++n}`, refreshToken: `r-${n}`, expiresAt: Date.now() / 1000 + 3600 }),
+  })
+  await upload(t, server, { accessToken: tokens })
+  assert.equal(server.manifests.length, 1)
+  assert.equal(server.manifests[0].partETags?.length ?? server.manifests[0].partSha1Array?.length, 3)
+  assert.equal(n, 5, 'renewed once per refusal')
+})
+
+test('parts refused side by side share one renewal and all go on', async (t) => {
+  const server = await startServer()
+  t.after(server.close)
+  // Our server forgets the old sign-in while several parts ask for an address.
+  let valid = 'Bearer tok-1'
+  let refused = 0
+  const builtin = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (new URL(url).pathname === '/api/files/upload-part-url') {
+      valid = 'Bearer tok-2'
+      if (init.headers.Authorization !== valid) {
+        refused++
+        await delay(20 * refused)
+        return new Response('{"error":"expired"}', { status: 401 })
+      }
+    }
+    return builtin(url, init)
+  })
+  let renewals = 0
+  const tokens = createSessionTokens({
+    accessToken: 'tok-1', refreshToken: 'r-1', expiresAt: Date.now() / 1000 + 3600,
+    refresh: async () => {
+      renewals++
+      await delay(5)
+      return { accessToken: 'tok-2', refreshToken: 'r-2', expiresAt: Date.now() / 1000 + 3600 }
+    },
+  })
+  await upload(t, server, { accessToken: tokens })
+  assert.ok(refused > 1, `only ${refused} parts were refused, the case was not built`)
+  assert.equal(renewals, 1)
+  assert.equal(server.manifests.length, 1)
+})
+
 test('a 401 that survives the refresh, or a failed refresh, says to sign in again', async (t) => {
   const twice = await startServer({ '/api/files/create-upload-session': [401, 401] })
   const refreshed = createSessionTokens({

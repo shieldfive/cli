@@ -85,23 +85,27 @@ export function responseError(operation, res, body, { status = res.status, fallb
   return error
 }
 
-// One API call with the bearer token. On HTTP 401 the token is refreshed once
-// (when the caller supplied a refreshable getter) and the call is repeated; if
-// that refresh fails, or the repeat is refused too, the 401 surfaces with its
-// sign-in-again guidance. Other statuses are left to the caller.
-async function apiRequest({ url, accessToken, body, operation, auth, timeoutMs, contentType = 'application/json' }) {
+// One API call with the bearer token. On HTTP 401 it is repeated once with
+// another token: the one a neighbouring request has just renewed, otherwise a
+// renewed one (when the caller supplied a refreshable getter). If the renewal
+// fails, or the repeat is refused too, the 401 surfaces with its sign-in-again
+// guidance. Other statuses are left to the caller.
+// Each call may renew: one renewal per file ended long files, whose parts are
+// refused side by side or again hours later.
+async function apiRequest({ url, accessToken, body, operation, timeoutMs, contentType = 'application/json' }) {
   const send = async (token) => networkRequest(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': contentType },
     redirect: 'error',
     body,
   }, operation, timeoutMs)
-  const res = await send(await resolveToken(accessToken))
-  if (res.status !== 401 || typeof accessToken !== 'function' || auth.refreshed) return res
-  auth.refreshed = true
+  const refused = await resolveToken(accessToken)
+  const res = await send(refused)
+  if (res.status !== 401 || typeof accessToken !== 'function') return res
   let fresh
   try {
-    fresh = await resolveToken(accessToken, { forceRefresh: true })
+    fresh = await resolveToken(accessToken)
+    if (fresh === refused) fresh = await resolveToken(accessToken, { forceRefresh: true })
   } catch {
     return res
   }
@@ -130,7 +134,6 @@ export function createUploadBatch(apiBaseUrl, accessToken) {
             ? entries[0].payload
             : JSON.stringify({ items: entries.map(({ payload }) => JSON.parse(payload)) }),
           operation,
-          auth: entries[0].auth,
         })
         const advertised = Number(response.headers.get('X-ShieldFive-Upload-Batch-Max')
           ?? response.headers.get('X-ShieldFive-Upload-Batch'))
@@ -168,8 +171,8 @@ export function createUploadBatch(apiBaseUrl, accessToken) {
       }
     }
 
-    return (payload, auth) => new Promise((resolve, reject) => {
-      pending.push({ payload, auth, resolve, reject })
+    return (payload) => new Promise((resolve, reject) => {
+      pending.push({ payload, resolve, reject })
       if (pending.length >= maxBatchSize) void flush()
       else timer ??= setTimeout(() => {
         timer = undefined
@@ -364,12 +367,11 @@ export async function createUploadSession({
   })
   // Safe to repeat: the server treats a replay of the same clientUploadId with
   // the same name and wrapped key as the same session.
-  const auth = { refreshed: false }
   const body = await withUploadRetry(async () => {
     const operation = 'Create upload session'
     beforeSession?.()
-    const res = uploadBatch ? await uploadBatch.createSession(payload, auth) : await apiRequest({
-      url: new URL(CREATE_SESSION_PATH, apiBaseUrl), accessToken, body: payload, operation, auth,
+    const res = uploadBatch ? await uploadBatch.createSession(payload) : await apiRequest({
+      url: new URL(CREATE_SESSION_PATH, apiBaseUrl), accessToken, body: payload, operation,
     })
     const json = await readJson(res, operation)
     if (!res.ok) throw responseError(operation, res, json, {
@@ -391,14 +393,13 @@ async function refreshUploadUrl(context, metadata, onRetry) {
   }
 }
 
-async function requestUploadUrl({ apiBaseUrl, accessToken, fileId, auth }, metadata) {
+async function requestUploadUrl({ apiBaseUrl, accessToken, fileId }, metadata) {
   const operation = 'Get upload credentials'
   const res = await apiRequest({
     url: new URL(PART_URL_PATH, apiBaseUrl),
     accessToken,
     body: JSON.stringify({ fileId, ...metadata }),
     operation,
-    auth,
   })
   const body = await readJson(res, operation)
   if (!res.ok) throw responseError(operation, res, body)
@@ -496,7 +497,6 @@ async function timeUpload(phase, run) {
 
 async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, onRetry, beforeStorage, directUpload }) {
   const operation = 'Get backup route target'
-  const auth = { refreshed: false }
   const { objectKey, stagedFileId } = await withUploadRetry(() => uplink.turn(async (timed) => {
     try {
       const cached = directUpload.target
@@ -504,7 +504,7 @@ async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, o
       const target = await timeUpload('native_target', async () => {
         const res = await apiRequest({
           url: new URL(NATIVE_UPLOAD_PATH, apiBaseUrl), accessToken,
-          body: JSON.stringify({ fileId, sha1, ...(reuse && { reuseUploadTarget: true }) }), operation, auth,
+          body: JSON.stringify({ fileId, sha1, ...(reuse && { reuseUploadTarget: true }) }), operation,
         })
         const target = await readJson(res, operation)
         if (!res.ok) throw responseError(operation, res, target)
@@ -575,7 +575,7 @@ async function postNative({ apiBaseUrl, accessToken, fileId, ciphertext, sha1, o
       const promoted = await apiRequest({
         url: new URL(NATIVE_UPLOAD_PATH, apiBaseUrl), accessToken,
         body: JSON.stringify({ fileId, objectKey, stagedFileId }),
-        operation, auth,
+        operation,
       })
       if (!promoted.ok) throw responseError(operation, promoted, await readJson(promoted, operation))
       const timing = promoted.headers.get('server-timing')
@@ -622,19 +622,17 @@ async function finalizeUpload({
   nameEncryptedV6,
 }) {
   const operation = 'Complete upload'
-  const auth = { refreshed: false }
   let outcomeUnknown = false
   try {
     return await withUploadRetry(async () => {
       // Reuse the manifest and row if storage completed before the reply was lost.
       try {
         const payload = JSON.stringify({ fileId, b2FileId, partSha1Array, partETags, proof, ciphertextHash, nameEncryptedV6 })
-        const res = uploadBatch ? await uploadBatch.complete(payload, auth) : await apiRequest({
+        const res = uploadBatch ? await uploadBatch.complete(payload) : await apiRequest({
           url: new URL(COMPLETE_PATH, apiBaseUrl),
           accessToken,
           body: payload,
           operation,
-          auth,
         })
         const body = await readJson(res, operation)
         if (!res.ok) throw responseError(operation, res, body, {
@@ -678,7 +676,7 @@ async function uploadDirect({ uploadBatch, apiBaseUrl, accessToken, session, par
   if (!canUseNative || directUpload.mode !== 'native') {
     try {
       await putDirectPresigned({
-        context: { apiBaseUrl, accessToken, fileId: session.fileId, auth: { refreshed: false } },
+        context: { apiBaseUrl, accessToken, fileId: session.fileId },
         session, ciphertext, onRetry, beforeStorage, canUseNative,
       })
     } catch (err) {
@@ -742,8 +740,7 @@ async function uploadMultipart({ uploadBatch, apiBaseUrl, accessToken, session, 
 
   const signed = session.uploadKind === 's3-multipart'
   const partETags = signed ? [] : undefined
-  // One token refresh per upload, shared by every part's credential request.
-  const context = { apiBaseUrl, accessToken, fileId: session.fileId, auth: { refreshed: false } }
+  const context = { apiBaseUrl, accessToken, fileId: session.fileId }
   const urlPool = [session]
 
   const inFlight = new Set()
@@ -858,10 +855,9 @@ async function uploadMultipart({ uploadBatch, apiBaseUrl, accessToken, session, 
 // throws; a failure here must not hide the error that caused it.
 export async function deleteUpload({ apiBaseUrl, accessToken, fileId, pendingOnly = false }) {
   const operation = pendingOnly ? 'Cancel upload' : 'Delete test upload'
-  const auth = { refreshed: false }
   return withUploadRetry(async () => {
     const res = await apiRequest({
-      url: new URL(DELETE_PATH, apiBaseUrl), accessToken, operation, auth,
+      url: new URL(DELETE_PATH, apiBaseUrl), accessToken, operation,
       body: JSON.stringify({ ids: [fileId], ...(pendingOnly && { preserveUploadId: true }) }),
       timeoutMs: 10_000,
     })
