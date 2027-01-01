@@ -319,7 +319,8 @@ test('parts refused side by side share one renewal and all go on', async (t) => 
         return new Response('{"error":"expired"}', { status: 401 })
       }
     }
-    return builtin(url, init)
+    // Node 26 refuses our storage agent in its own fetch.
+    return (init?.dispatcher ? undiciFetch : builtin)(url, init)
   })
   let renewals = 0
   const tokens = createSessionTokens({

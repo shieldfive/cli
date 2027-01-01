@@ -79,7 +79,10 @@ test('unanswering storage has bounded tries and releases places for the next fil
 
 test('queued parts request addresses only after their turn begins', async (t) => {
   const f = await fixture(t)
-  // The preceding failed file lowers the shared process uplink to one place.
+  // A file whose deadlines are all missed lowers the shared uplink to one place.
+  f.setStorage((url, init) => f.stall(init.signal))
+  await assert.rejects(f.send(), /ETIMEDOUT/)
+  f.calls.length = 0
   let release, entered
   const ready = new Promise((resolve) => { entered = resolve })
   const gate = new Promise((resolve) => { release = resolve })
@@ -87,7 +90,8 @@ test('queued parts request addresses only after their turn begins', async (t) =>
   f.setStorage(async () => { if (first) { first = false; entered(); await gate } return Response.json({}) })
   const sending = f.send()
   await ready
-  await new Promise((resolve) => setImmediate(resolve))
+  // Long enough for the other parts to be encrypted and to queue.
+  for (let i = 0; i < 200; i++) await new Promise((resolve) => setImmediate(resolve))
   const requested = f.calls.filter((url) => url.endsWith('/upload-part-url')).length
   release()
   await sending
