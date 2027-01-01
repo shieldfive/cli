@@ -5,6 +5,15 @@ All notable changes to `@shieldfive/cli` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.11.6 - 2027-01-01
+
+### Fixed
+
+- Long uploads no longer end with "HTTP 401 … sign in again" when the sign-in runs out or is renewed elsewhere
+  while several parts of a file are on their way. Only the first refused part renewed it; the others failed, and
+  the whole file with them. Now every part goes on with the renewed sign-in, also when that happens again later
+  in the same file.
+
 ## 0.11.5 - 2026-12-30
 
 ### Fixed
